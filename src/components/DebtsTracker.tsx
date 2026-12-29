@@ -25,7 +25,7 @@ export const DebtsTracker: React.FC<DebtsTrackerProps> = ({
   onRecordPayment,
   onCloseDebt,
   showToast,
-  shopName = "RTG-SESTEM",
+  shopName = "RTG-SYSTEM",
 }) => {
   // Form state
   const [debtType, setDebtType] = useState<"لي" | "علي">("لي");

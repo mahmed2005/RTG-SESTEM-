@@ -11,6 +11,8 @@ interface LandingScreenProps {
   onOpenRegister: () => void;
   onOpenAdmin?: () => void;
   subscriptionPlans?: SubscriptionPlan[];
+  theme?: "dark" | "light";
+  onToggleTheme?: () => void;
 }
 
 export const LandingScreen: React.FC<LandingScreenProps> = ({
@@ -19,6 +21,8 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
   onOpenRegister,
   onOpenAdmin,
   subscriptionPlans = DEFAULT_SUBSCRIPTION_PLANS,
+  theme = "dark",
+  onToggleTheme,
 }) => {
   const [isPlansModalOpen, setIsPlansModalOpen] = useState(false);
   const [socialLinks, setSocialLinks] = useState<SocialLinks>(() => getSocialLinks());
@@ -59,8 +63,21 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
     cb();
   };
 
+  const closePlans = () => setIsPlansModalOpen(false);
+
   return (
-    <div className="min-h-screen bg-[#121418] text-slate-200 overflow-y-auto px-4 py-8 pb-20">
+    <div className="landing-screen relative min-h-screen bg-slate-50 dark:bg-[#121418] text-slate-900 dark:text-slate-200 overflow-y-auto px-4 py-8 pb-20">
+      {onToggleTheme && (
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-label={theme === "dark" ? "التبديل إلى الوضع النهاري" : "التبديل إلى الوضع الليلي"}
+          title={theme === "dark" ? "التبديل إلى الوضع النهاري" : "التبديل إلى الوضع الليلي"}
+          className="fixed top-4 left-4 z-40 w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-800/90 text-slate-700 dark:text-amber-300 shadow-lg backdrop-blur flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <i className={`fa-solid ${theme === "dark" ? "fa-sun" : "fa-moon"}`}></i>
+        </button>
+      )}
       <div className="max-w-lg mx-auto space-y-6 flex flex-col items-center">
         {/* Full Official Image As Sent By User - Uncropped and in Full Fidelity */}
         <motion.div
@@ -109,7 +126,7 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
             <div className="w-10 h-10 bg-[#c57b42]/15 rounded-xl flex items-center justify-center mx-auto text-[#c57b42]">
               <i className="fa-solid fa-cash-register text-lg"></i>
             </div>
-            <p className="text-[11px] font-bold text-slate-200">كشير بيع</p>
+            <p className="text-[11px] font-bold text-slate-200">كاشير بيع</p>
           </motion.div>
           <motion.div
             whileHover={{ scale: 1.04, y: -2 }}
@@ -210,7 +227,7 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
               soundFx.playClick();
               setIsPlansModalOpen(true);
             }}
-            className="w-full group relative overflow-hidden bg-gradient-to-br from-[#181c22] via-[#202530] to-[#151921] border-2 border-[#c57b42]/50 hover:border-[#c57b42] rounded-2xl p-4 shadow-xl shadow-black/40 transition-all text-right cursor-pointer"
+            className="landing-plan-launch w-full group relative overflow-hidden bg-gradient-to-br from-[#181c22] via-[#202530] to-[#151921] border-2 border-[#c57b42]/50 hover:border-[#c57b42] rounded-2xl p-4 shadow-xl shadow-black/40 transition-all text-right cursor-pointer"
           >
             {/* Ambient subtle glow */}
             <div className="absolute -top-10 -left-10 w-28 h-28 bg-[#c57b42]/15 rounded-full blur-xl pointer-events-none group-hover:bg-[#c57b42]/25 transition-all"></div>
@@ -333,8 +350,8 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
 
         {/* Footer Note with Discreet Admin Lock */}
         <div className="text-center pt-4 border-t border-[#2c323f] w-full flex items-center justify-center gap-2">
-          <p className="text-[10px] text-slate-500 font-mono">
-            © 2025 RTG-SYSTEM — جميع الحقوق محفوظة
+          <p className="text-[10px] text-slate-500 font-['Tajawal',sans-serif]">
+            © {new Date().getFullYear()} RTG-SYSTEM — جميع الحقوق محفوظة
           </p>
           {onOpenAdmin && (
             <button
@@ -377,7 +394,14 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
                   </div>
                 </div>
                 <button
-                  onClick={() => setIsPlansModalOpen(false)}
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closePlans();
+                  }}
+                  aria-label="إغلاق نافذة الباقات"
+                  title="إغلاق"
                   className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <i className="fa-solid fa-xmark"></i>
@@ -390,9 +414,9 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
                   {activePlans.map((plan) => (
                     <div
                       key={plan.id}
-                      className={`relative rounded-2xl p-4 border flex flex-col justify-between transition-all ${
+                      className={`landing-plan-card relative rounded-2xl p-4 border flex flex-col justify-between transition-all ${
                         plan.badge && plan.badge.includes("الأكثر")
-                          ? "bg-gradient-to-b from-[#252a35] to-[#1a1d24] border-[#c57b42] shadow-lg shadow-[#c57b42]/10"
+                          ? "landing-plan-card-popular bg-gradient-to-b from-[#252a35] to-[#1a1d24] border-[#c57b42] shadow-lg shadow-[#c57b42]/10"
                           : "bg-[#1a1d24] border-[#2c323f] hover:border-slate-600"
                       }`}
                     >
@@ -406,7 +430,7 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
                         <div className="flex items-center justify-between pt-1">
                           <h4 className="text-sm font-black text-white">{plan.name}</h4>
                           <span className="text-[11px] font-mono text-slate-400 bg-slate-800/60 px-2 py-0.5 rounded-md">
-                            {plan.months} {plan.months === 1 ? "شهر" : plan.months === 2 ? "شهران" : "أشهر"}
+                            {plan.months} {plan.months === 1 ? "شهر" : plan.months === 2 ? "شهران" : plan.months === 12 ? "شهراً" : "أشهر"}
                           </span>
                         </div>
 
@@ -464,7 +488,12 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
               {/* Modal Footer */}
               <div className="p-4 border-t border-[#2c323f] bg-[#1a1d24] flex items-center justify-between">
                 <button
-                  onClick={() => setIsPlansModalOpen(false)}
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closePlans();
+                  }}
                   className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-colors cursor-pointer"
                 >
                   إغلاق

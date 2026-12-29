@@ -1,6 +1,6 @@
 /**
- * RTG-SESTEM — Cloud Synchronization Service
- * Handles two-way real-time communication between RTG-SESTEM and Google Apps Script Web Apps
+ * RTG-SYSTEM — Cloud Synchronization Service
+ * Handles two-way real-time communication between RTG-SYSTEM and Google Apps Script Web Apps
  */
 
 import {
@@ -16,6 +16,9 @@ import {
   StoreUser,
   StorePermission,
   UserSession,
+  DarbDeliveryRecord,
+  DarbServicePackage,
+  DarbShipmentInput,
 } from "../types";
 
 /**
@@ -44,6 +47,27 @@ export function normalizeScriptUrl(rawUrl: string): { url: string; warning?: str
   }
 
   return { url };
+}
+
+function getStoredCloudAuth(): { sessionToken?: string; adminToken?: string } {
+  if (typeof localStorage === "undefined") return {};
+  let sessionToken: string | undefined;
+  let adminToken = localStorage.getItem("rtg_master_admin_token") || undefined;
+  try {
+    const rawSession = localStorage.getItem("rtg_user_session");
+    const session = rawSession ? JSON.parse(rawSession) : null;
+    if (session && typeof session.sessionToken === "string") sessionToken = session.sessionToken;
+  } catch {}
+  return { sessionToken, adminToken };
+}
+
+function withStoredCloudAuth<T extends Record<string, any>>(value: T): T & Record<string, any> {
+  const auth = getStoredCloudAuth();
+  return {
+    ...value,
+    ...(auth.sessionToken && !value.token ? { token: auth.sessionToken } : {}),
+    ...(auth.adminToken && !value.adminToken ? { adminToken: auth.adminToken } : {}),
+  };
 }
 
 export interface VerifiedCloudResult {
@@ -135,6 +159,8 @@ export async function sendVerifiedCloudAction(
     return { ok: false, verified: false, message: "رابط الخادم السحابي غير صالح" };
   }
 
+  const authenticatedPayload = withStoredCloudAuth(payload);
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -146,7 +172,7 @@ export async function sendVerifiedCloudAction(
       headers: {
         "Content-Type": "text/plain;charset=utf-8",
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(authenticatedPayload),
     });
 
     clearTimeout(timeoutId);
@@ -237,7 +263,7 @@ export async function sendVerifiedCloudAction(
         method: "POST",
         mode: "no-cors",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(authenticatedPayload),
       });
 
       if (payload.transactionId || payload.invoiceId) {
@@ -291,11 +317,42 @@ export async function sendCloudAction(url: string, payload: Record<string, any>)
     if (payload.storeCode) u.searchParams.set("storeCode", payload.storeCode);
     if (payload.id) u.searchParams.set("id", payload.id);
     if (payload.invoiceId) u.searchParams.set("invoiceId", payload.invoiceId);
+    const auth = getStoredCloudAuth();
+    if (auth.sessionToken) u.searchParams.set("token", auth.sessionToken);
+    if (auth.adminToken) u.searchParams.set("adminToken", auth.adminToken);
     u.searchParams.set("_t", Date.now().toString());
     await fetch(u.toString(), { mode: "no-cors" });
     return true;
   } catch {
     return false;
+  }
+}
+
+async function postCloudActionResult<T extends { success?: boolean; message?: string }>(
+  url: string,
+  payload: Record<string, any>
+): Promise<T | null> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return null;
+  const { url: cleanUrl } = normalizeScriptUrl(url);
+  if (!cleanUrl || !cleanUrl.startsWith("http")) return null;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(cleanUrl, {
+      method: "POST",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(withStoredCloudAuth(payload)),
+    });
+    if (!res.ok) return null;
+    const text = (await res.text()).trim();
+    if (!text.startsWith("{") && !text.startsWith("[")) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -318,8 +375,11 @@ export async function fetchCloudData<T>(
 
   try {
     const urlObj = new URL(cleanUrl);
+    const auth = getStoredCloudAuth();
     urlObj.searchParams.set("action", action);
     Object.entries(params).forEach(([k, v]) => urlObj.searchParams.set(k, v));
+    if (auth.sessionToken && !urlObj.searchParams.has("token")) urlObj.searchParams.set("token", auth.sessionToken);
+    if (auth.adminToken && !urlObj.searchParams.has("adminToken")) urlObj.searchParams.set("adminToken", auth.adminToken);
     urlObj.searchParams.set("_t", Date.now().toString());
 
     const res = await fetch(urlObj.toString(), {
@@ -441,6 +501,8 @@ export async function cloudAddOrder(
     customerBackupPhone: order.cBackup,
     customerArea: order.cArea,
     cartItems: order.cartItems,
+    deliveryType: order.deliveryType || "",
+    deliveryDetails: order.deliveryDetails || {},
     cashierName: order.cashierName || "",
     recalculateProfit: Boolean(
       options?.recalculateProfit || options?.role === "employee" || order.profit === 0
@@ -717,6 +779,21 @@ export interface MasterSubscribersResult {
   message?: string;
 }
 
+export interface MasterStoreMutationResult {
+  success: boolean;
+  message?: string;
+  store?: Pick<StoreSubscriber, "storeCode" | "username" | "storeName" | "sheetId">;
+  sessionToken?: string;
+  sessionExpiresAt?: string;
+}
+
+export interface DarbSettingsStatus {
+  apiKeyConfigured: boolean;
+  accountId: string;
+  webhookSecretConfigured: boolean;
+  webhookStatus: "not-configured" | "ready";
+}
+
 /**
  * Fetch all subscribers from Master Google Sheet
  */
@@ -736,11 +813,120 @@ export async function cloudGetSubscribers(
 export async function cloudSaveSubscriber(
   masterScriptUrl: string,
   subscriber: StoreSubscriber
-): Promise<void> {
-  await sendCloudAction(masterScriptUrl, {
+): Promise<MasterStoreMutationResult> {
+  const result = await postCloudActionResult<MasterStoreMutationResult>(masterScriptUrl, {
     action: "addOrUpdateStore",
     ...subscriber,
   });
+  return result || { success: false, message: "تعذر استلام تأكيد من الخادم المركزي" };
+}
+
+export async function cloudResetStorePassword(
+  masterScriptUrl: string,
+  storeCode: string,
+  newPassword: string
+): Promise<MasterStoreMutationResult> {
+  return (await postCloudActionResult<MasterStoreMutationResult>(masterScriptUrl, {
+    action: "resetStorePassword",
+    storeCode,
+    newPassword,
+  })) || { success: false, message: "تعذر استلام تأكيد إعادة تعيين كلمة المرور" };
+}
+
+export async function cloudTerminateStoreSession(
+  masterScriptUrl: string,
+  storeCode: string
+): Promise<MasterStoreMutationResult> {
+  return (await postCloudActionResult<MasterStoreMutationResult>(masterScriptUrl, {
+    action: "terminateStoreSession",
+    storeCode,
+  })) || { success: false, message: "تعذر استلام تأكيد إنهاء الجلسة" };
+}
+
+export async function cloudAdminLoginAsStore(
+  masterScriptUrl: string,
+  storeCode: string
+): Promise<MasterStoreMutationResult> {
+  return (await postCloudActionResult<MasterStoreMutationResult>(masterScriptUrl, {
+    action: "adminLoginAsStore",
+    storeCode,
+  })) || { success: false, message: "تعذر استلام جلسة الدعم من الخادم المركزي" };
+}
+
+export interface DarbCloudResult {
+  success: boolean;
+  message?: string;
+  services?: DarbServicePackage[];
+  deliveries?: DarbDeliveryRecord[];
+  shipment?: DarbDeliveryRecord;
+  timeline?: Array<Record<string, unknown>>;
+}
+
+export async function cloudGetDarbServices(scriptUrl: string): Promise<DarbCloudResult | null> {
+  return fetchCloudData<DarbCloudResult>(scriptUrl, "getDarbRates");
+}
+
+export async function cloudGetDarbDeliveries(scriptUrl: string): Promise<DarbCloudResult | null> {
+  return fetchCloudData<DarbCloudResult>(scriptUrl, "getDarbShipments");
+}
+
+export async function cloudCreateDarbShipment(
+  scriptUrl: string,
+  shipment: DarbShipmentInput
+): Promise<DarbCloudResult | null> {
+  return postCloudActionResult<DarbCloudResult>(scriptUrl, {
+    action: "createDarbShipment",
+    shipment,
+  });
+}
+
+export async function cloudLinkDarbReference(
+  scriptUrl: string,
+  shipmentId: string,
+  reference: string
+): Promise<DarbCloudResult | null> {
+  return postCloudActionResult<DarbCloudResult>(scriptUrl, {
+    action: "linkDarbReference",
+    shipmentId,
+    reference,
+  });
+}
+
+export async function cloudTrackDarbShipment(
+  scriptUrl: string,
+  reference: string
+): Promise<DarbCloudResult | null> {
+  return postCloudActionResult<DarbCloudResult>(scriptUrl, {
+    action: "trackDarbShipment",
+    reference,
+  });
+}
+
+export async function cloudGetDarbSettings(
+  masterScriptUrl: string
+): Promise<DarbSettingsStatus | null> {
+  const result = await fetchCloudData<{
+    success?: boolean;
+    settings?: DarbSettingsStatus;
+  }>(masterScriptUrl, "getDarbSettings");
+  return result?.success && result.settings ? result.settings : null;
+}
+
+export async function cloudSaveDarbSettings(
+  masterScriptUrl: string,
+  settings: { apiKey?: string; accountId?: string; webhookSecret?: string }
+): Promise<{ success: boolean; message?: string; settings?: DarbSettingsStatus }> {
+  const result = await postCloudActionResult<{
+    success?: boolean;
+    message?: string;
+    settings?: DarbSettingsStatus;
+  }>(masterScriptUrl, {
+    action: "saveDarbSettings",
+    ...settings,
+  });
+  return result
+    ? { success: Boolean(result.success), message: result.message, settings: result.settings }
+    : { success: false, message: "تعذر استلام تأكيد حفظ إعدادات درب السبيل" };
 }
 
 /**
@@ -802,6 +988,8 @@ export async function cloudSaveMasterSettings(
     if (cleanUrl) {
       const u = new URL(cleanUrl);
       u.searchParams.set("action", "updateSettings");
+      const auth = getStoredCloudAuth();
+      if (auth.adminToken) u.searchParams.set("adminToken", auth.adminToken);
       Object.entries(settings).forEach(([k, v]) => {
         if (v !== undefined && v !== null) {
           u.searchParams.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
@@ -916,33 +1104,32 @@ export async function cloudTestMasterConnection(
 }
 
 /**
- * Directly fetch or verify admin password from central master sheet
+ * Verify an admin password without ever returning the stored password.
  */
-export async function cloudFetchMasterAdminPassword(
-  masterScriptUrl: string
-): Promise<string | null> {
+export async function cloudVerifyMasterAdmin(
+  masterScriptUrl: string,
+  password: string
+): Promise<{ matched: boolean; adminToken?: string; message?: string }> {
   const { url: cleanUrl } = normalizeScriptUrl(masterScriptUrl);
-  if (!cleanUrl) return null;
+  if (!cleanUrl) return { matched: false, message: "رابط الخادم المركزي غير مضبوط" };
 
   try {
-    // 1. Try verifyAdminPassword lightweight action
-    const verifyRes = await fetchCloudData<{
+    const result = await fetchCloudData<{
       success?: boolean;
-      adminPassword?: string;
-    }>(cleanUrl, "verifyAdminPassword");
-
-    if (verifyRes && verifyRes.adminPassword) {
-      return String(verifyRes.adminPassword).trim();
+      matched?: boolean;
+      adminToken?: string;
+      message?: string;
+    }>(cleanUrl, "verifyAdminPassword", { password });
+    if (result?.matched && result.adminToken && typeof localStorage !== "undefined") {
+      localStorage.setItem("rtg_master_admin_token", result.adminToken);
     }
-
-    // 2. Fallback to getMasterConfig
-    const config = await cloudGetMasterConfig(cleanUrl);
-    if (config?.settings?.adminPassword) {
-      return String(config.settings.adminPassword).trim();
-    }
+    return {
+      matched: Boolean(result?.matched),
+      adminToken: result?.adminToken,
+      message: result?.message,
+    };
   } catch {}
-
-  return null;
+  return { matched: false, message: "تعذر التحقق من الخادم المركزي" };
 }
 
 // ==========================================
@@ -1106,6 +1293,8 @@ export async function cloudSaveStoreUser(
       u.searchParams.set("password", user.password);
       u.searchParams.set("permissions", permsStr);
       u.searchParams.set("status", user.status || "نشط");
+      const auth = getStoredCloudAuth();
+      if (auth.sessionToken) u.searchParams.set("token", auth.sessionToken);
       u.searchParams.set("_t", Date.now().toString());
       fetch(u.toString(), { mode: "no-cors" }).catch(() => {});
     } catch {}
@@ -1152,6 +1341,8 @@ export async function cloudDeleteStoreUser(
       u.searchParams.set("username", username);
       u.searchParams.set("userTitle", userTitle);
       if (id) u.searchParams.set("id", id);
+      const auth = getStoredCloudAuth();
+      if (auth.sessionToken) u.searchParams.set("token", auth.sessionToken);
       u.searchParams.set("_t", Date.now().toString());
       fetch(u.toString(), { mode: "no-cors" }).catch(() => {});
     } catch {}

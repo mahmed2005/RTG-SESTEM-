@@ -1,13 +1,12 @@
-import React, { useState, useEffect } from "react";
-import { cloudFetchMasterAdminPassword } from "../services/cloudService";
+import React, { useEffect, useState } from "react";
+import { cloudVerifyMasterAdmin } from "../services/cloudService";
 
 interface AdminLoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
-  adminPassword: string;
   masterScriptUrl?: string;
-  onUpdateAdminPassword?: (newPass: string) => void;
+  onUpdateMasterScriptUrl: (url: string) => void;
   showToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -15,83 +14,46 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
-  adminPassword,
   masterScriptUrl,
-  onUpdateAdminPassword,
+  onUpdateMasterScriptUrl,
   showToast,
 }) => {
   const [password, setPassword] = useState("");
+  const [scriptUrlDraft, setScriptUrlDraft] = useState(masterScriptUrl || "");
   const [showPasswordText, setShowPasswordText] = useState(false);
-  const [error, setError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
 
-  // Background refresh of admin password from central Google Sheets when modal opens
   useEffect(() => {
-    if (isOpen && masterScriptUrl && masterScriptUrl.trim()) {
-      cloudFetchMasterAdminPassword(masterScriptUrl)
-        .then((latestPass) => {
-          if (latestPass && onUpdateAdminPassword) {
-            onUpdateAdminPassword(latestPass);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [isOpen, masterScriptUrl, onUpdateAdminPassword]);
+    setScriptUrlDraft(masterScriptUrl || "");
+  }, [masterScriptUrl]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const entered = password.trim();
+    const url = (masterScriptUrl || scriptUrlDraft).trim();
+    if (!url) {
+      setErrorMessage("أدخل رابط الخادم المركزي أولاً");
+      return;
+    }
     if (!entered) return;
 
-    // 1. Instant check against currently known admin password
-    if (entered === (adminPassword || "").trim()) {
-      setError(false);
+    setIsVerifying(true);
+    setErrorMessage("");
+    const result = await cloudVerifyMasterAdmin(url, entered);
+    setIsVerifying(false);
+    if (result.matched) {
+      if (!masterScriptUrl && url) onUpdateMasterScriptUrl(url);
       setPassword("");
       onSuccess();
-      showToast("✓ مرحباً بك في لوحة الإدارة المركزية", "success");
+      showToast("✓ تم التحقق من دخول الإدارة مركزياً", "success");
       return;
     }
 
-    // 2. If entered doesn't match local cache, verify LIVE against Google Sheets
-    if (masterScriptUrl && masterScriptUrl.trim()) {
-      setIsVerifying(true);
-      setError(false);
-
-      try {
-        const cloudPass = await cloudFetchMasterAdminPassword(masterScriptUrl);
-        setIsVerifying(false);
-
-        if (cloudPass && cloudPass.trim() === entered) {
-          // Matched central Google Sheets!
-          if (onUpdateAdminPassword) {
-            onUpdateAdminPassword(cloudPass.trim());
-          }
-          setPassword("");
-          onSuccess();
-          showToast("✓ مرحباً بك في لوحة الإدارة المركزية", "success");
-          return;
-        }
-
-        // Did not match cloud either
-        if (cloudPass && onUpdateAdminPassword) {
-          onUpdateAdminPassword(cloudPass.trim());
-        }
-        setError(true);
-        setErrorMessage("كلمة المرور غير صحيحة");
-        showToast("كلمة المرور غير صحيحة", "error");
-        return;
-      } catch {
-        setIsVerifying(false);
-      }
-    }
-
-    // 3. Fallback error
-    setError(true);
-    setErrorMessage("كلمة المرور غير صحيحة");
-    showToast("كلمة المرور غير صحيحة", "error");
+    setErrorMessage(result.message || "كلمة المرور غير صحيحة أو لم يتم تهيئة الخادم");
+    showToast(result.message || "تعذر التحقق من دخول الإدارة", "error");
   };
 
   return (
@@ -106,10 +68,26 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
         <div>
           <h2 className="text-base font-black text-white">لوحة تحكم الإدارة</h2>
-          <p className="text-xs text-slate-400 mt-1">أدخل كلمة المرور السرية للمتابعة</p>
+          <p className="text-xs text-slate-400 mt-1">يتم التحقق من كلمة المرور داخل الخادم المركزي</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">
+          {!masterScriptUrl?.trim() && (
+            <div className="space-y-2 text-right">
+              <p className="text-[10px] leading-relaxed text-slate-400">
+                هذا رابط تطبيق Apps Script المركزي المنشور، وينتهي غالباً بـ <span dir="ltr">/exec</span>. هو الذي يتحقق من كلمة المرور ويربط قاعدة المشتركين؛ رابط الموقع وملف Google Sheets لا يعملان هنا.
+              </p>
+              <input
+                type="url"
+                value={scriptUrlDraft}
+                onChange={(e) => setScriptUrlDraft(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full px-3 py-2.5 bg-[#181c22] border border-[#2c323f] rounded-xl text-center text-[11px] text-white placeholder-slate-500 outline-none focus:border-[#c5834e] transition-colors"
+                dir="ltr"
+                required
+              />
+            </div>
+          )}
           <div className="relative">
             <input
               type={showPasswordText ? "text" : "password"}
@@ -119,7 +97,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
-                if (error) setError(false);
+                if (errorMessage) setErrorMessage("");
               }}
               placeholder="كلمة مرور المشرف..."
               className="w-full px-10 py-2.5 bg-[#181c22] border border-[#2c323f] rounded-xl text-center text-xs text-white placeholder-slate-500 outline-none focus:border-[#c5834e] transition-colors font-mono"
@@ -137,14 +115,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           {isVerifying && (
             <div className="text-[11px] text-[#c5834e] bg-[#c5834e]/10 border border-[#c5834e]/20 p-2 rounded-lg flex items-center justify-center gap-2 animate-pulse">
               <i className="fa-solid fa-arrows-rotate animate-spin"></i>
-              <span>جاري التحقق من بيانات الدخول...</span>
+              <span>جاري التحقق من الخادم المركزي...</span>
             </div>
           )}
 
-          {error && (
+          {errorMessage && (
             <p className="text-xs text-rose-400 font-bold bg-rose-950/40 border border-rose-800/60 p-2 rounded-lg">
               <i className="fa-solid fa-triangle-exclamation ml-1"></i>
-              {errorMessage || "كلمة المرور غير صحيحة"}
+              {errorMessage}
             </p>
           )}
 
@@ -154,18 +132,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               disabled={isVerifying}
               className="bg-[#c5834e] hover:bg-[#a6632f] disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all active:scale-95"
             >
-              {isVerifying ? (
-                <i className="fa-solid fa-circle-notch animate-spin"></i>
-              ) : (
-                <i className="fa-solid fa-arrow-right-to-bracket"></i>
-              )}
+              {isVerifying ? <i className="fa-solid fa-circle-notch animate-spin"></i> : <i className="fa-solid fa-arrow-right-to-bracket"></i>}
               <span>دخول</span>
             </button>
             <button
               type="button"
               onClick={() => {
                 setPassword("");
-                setError(false);
+                setErrorMessage("");
                 onClose();
               }}
               className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-2.5 rounded-xl text-xs border border-slate-700 cursor-pointer"

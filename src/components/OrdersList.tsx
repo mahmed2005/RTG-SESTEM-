@@ -4,6 +4,7 @@ import { soundFx } from "../services/soundEffects";
 import { printService } from "../services/printHelper";
 import { motion } from "motion/react";
 import { ShareModal } from "./ShareModal";
+import { PAYMENT_METHODS } from "../data/paymentMethods";
 import {
   generateOrderShareText,
   isTodayOrder,
@@ -550,11 +551,11 @@ export const OrdersList: React.FC<OrdersListProps> = ({
             className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-xl outline-none focus:border-[#c5834e]"
           >
             <option value="">جميع طرق الدفع</option>
-            <option value="كاش">كاش</option>
-            <option value="سداد">خدمات سداد</option>
-            <option value="تداول">خدمات تداول</option>
-            <option value="بطاقة">بطاقة مصرفية</option>
-            <option value="حوالة">حوالة مصرفية</option>
+            {PAYMENT_METHODS.map((method) => (
+              <option key={method.value} value={method.value}>
+                {method.label}
+              </option>
+            ))}
           </select>
 
           {/* Cashier Filter for Store Admin */}

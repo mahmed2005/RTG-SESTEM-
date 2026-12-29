@@ -23,7 +23,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   onRestockProduct,
   onDeleteProduct,
   showToast,
-  shopName = "RTG-SESTEM",
+  shopName = "RTG-SYSTEM",
 }) => {
   const isEmployee = currentUser?.role === "employee";
   const capitalSummary = useMemo(() => calculateInventoryCapital(products), [products]);

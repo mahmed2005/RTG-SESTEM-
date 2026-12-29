@@ -1,8 +1,8 @@
 import { StoreSubscriber, SubscriptionPlan } from "../types";
 import { safeStorage } from "../utils/storage";
 
-export const DEFAULT_ADMIN_PASSWORD = "rtg@admin2025";
-export const DEFAULT_MASTER_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxST8gCnxrB9XL0fTMSa5bWu1iAoBbcAtpRZSr3mm83ARgVPMaiF4J4db9biR52DLS8/exec";
+export const DEFAULT_ADMIN_PASSWORD = "";
+export const DEFAULT_MASTER_SCRIPT_URL = "";
 export const MASTER_SCRIPT_STORAGE_KEY = "rtg_master_cloud_script_url";
 export const ADMIN_PASSWORD_STORAGE_KEY = "rtg_admin_master_password";
 export const SUBSCRIBERS_STORAGE_KEY = "rtg_subscribers_master_list";
@@ -76,7 +76,7 @@ export const DEMO_SUBSCRIBERS: StoreSubscriber[] = [
     id: "STORE-001",
     storeCode: "RTG-2025",
     username: "almadina",
-    password: "123",
+    password: "",
     storeName: "متجر المدينة للإلكترونيات",
     phone: "0912345678",
     cloudUrl: "",
@@ -94,10 +94,10 @@ export const INITIAL_SUBSCRIBERS: StoreSubscriber[] = [
     id: "STORE-2",
     storeCode: "RTG-8631",
     username: "MAHMED",
-    password: "20052005",
-    storeName: "RTG-SESTEM",
+    password: "",
+    storeName: "RTG-SYSTEM",
     phone: "934590635",
-    cloudUrl: "https://script.google.com/macros/s/AKfycbzU7Hz1tVMeNrmaO9fUVQBFuPGv2-UlaHBiDzX6cFr3RT5P8eSbFEEz7I6-8fXg_zJZ/exec",
+    cloudUrl: "",
     startDate: "2026-09-03",
     endDate: "2026-10-03",
     plan: "شهري",
@@ -109,10 +109,10 @@ export const INITIAL_SUBSCRIBERS: StoreSubscriber[] = [
     id: "STORE-1",
     storeCode: "RTG-1001",
     username: "store1",
-    password: "123456",
+    password: "",
     storeName: "متجر النخبة للتجارة",
     phone: "912345678",
-    cloudUrl: "https://script.google.com/macros/s/AKfycbw0bEMjT9cPyeq7iemJB_tMX9LlFIOtBlF3jEee3hoOJVt0pDaBAbnwSrgVxmDgFEOYmw/exec",
+    cloudUrl: "",
     startDate: "2025-01-01",
     endDate: "2026-10-02",
     plan: "سنوي",
@@ -129,7 +129,11 @@ export function getSavedSubscribers(): StoreSubscriber[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return parsed.map((subscriber) => ({
+          ...subscriber,
+          password: "",
+          cloudUrl: "",
+        }));
       }
     }
   } catch (e) {
@@ -140,28 +144,33 @@ export function getSavedSubscribers(): StoreSubscriber[] {
 
 export function saveSubscribers(subscribers: StoreSubscriber[]): void {
   try {
-    safeStorage.setItem(SUBSCRIBERS_STORAGE_KEY, JSON.stringify(subscribers));
+    safeStorage.setItem(
+      SUBSCRIBERS_STORAGE_KEY,
+      JSON.stringify(subscribers.map((subscriber) => ({ ...subscriber, password: "", cloudUrl: "" })))
+    );
   } catch (e) {
     console.error("Error saving subscribers:", e);
   }
 }
 
 export function getAdminPassword(): string {
-  return safeStorage.getItem(ADMIN_PASSWORD_STORAGE_KEY) || DEFAULT_ADMIN_PASSWORD;
+  safeStorage.removeItem(ADMIN_PASSWORD_STORAGE_KEY);
+  return "";
 }
 
-export function setAdminPassword(newPass: string): void {
-  safeStorage.setItem(ADMIN_PASSWORD_STORAGE_KEY, newPass);
+export function setAdminPassword(_newPass: string): void {
+  safeStorage.removeItem(ADMIN_PASSWORD_STORAGE_KEY);
 }
 
 export function getMasterScriptUrl(): string {
   const saved = safeStorage.getItem(MASTER_SCRIPT_STORAGE_KEY);
   if (saved && saved.trim()) return saved.trim();
-  return DEFAULT_MASTER_SCRIPT_URL;
+  return "";
 }
 
 export function setMasterScriptUrl(url: string): void {
-  safeStorage.setItem(MASTER_SCRIPT_STORAGE_KEY, url.trim() || DEFAULT_MASTER_SCRIPT_URL);
+  if (url.trim()) safeStorage.setItem(MASTER_SCRIPT_STORAGE_KEY, url.trim());
+  else safeStorage.removeItem(MASTER_SCRIPT_STORAGE_KEY);
 }
 
 export function getSubscriptionPlans(): SubscriptionPlan[] {
@@ -243,19 +252,24 @@ export function loadMasterSettings(): {
   try {
     const raw = safeStorage.getItem(MASTER_SETTINGS_STORAGE_KEY);
     if (raw) {
+      const savedSettings = JSON.parse(raw) as Record<string, unknown>;
+      if ("adminPassword" in savedSettings) {
+        delete savedSettings.adminPassword;
+        safeStorage.setItem(MASTER_SETTINGS_STORAGE_KEY, JSON.stringify(savedSettings));
+      }
       return {
         masterScriptUrl: getMasterScriptUrl(),
-        adminPassword: getAdminPassword(),
         systemCode: getSystemCode(),
         systemName: "RTG-SYSTEM",
         supportPhone: "0912345678",
-        ...JSON.parse(raw),
+        ...savedSettings,
+        adminPassword: "",
       };
     }
   } catch {}
   return {
     masterScriptUrl: getMasterScriptUrl(),
-    adminPassword: getAdminPassword(),
+    adminPassword: "",
     systemCode: getSystemCode(),
     systemName: "RTG-SYSTEM",
     supportPhone: "0912345678",
@@ -265,9 +279,11 @@ export function loadMasterSettings(): {
 export function saveMasterSettings(settings: Record<string, any>): void {
   try {
     if (settings.masterScriptUrl !== undefined) setMasterScriptUrl(settings.masterScriptUrl);
-    if (settings.adminPassword !== undefined) setAdminPassword(settings.adminPassword);
+    setAdminPassword("");
     if (settings.systemCode !== undefined) setSystemCode(settings.systemCode);
-    safeStorage.setItem(MASTER_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    const safeSettings = { ...settings };
+    delete safeSettings.adminPassword;
+    safeStorage.setItem(MASTER_SETTINGS_STORAGE_KEY, JSON.stringify(safeSettings));
   } catch (e) {
     console.error("Error saving master settings:", e);
   }

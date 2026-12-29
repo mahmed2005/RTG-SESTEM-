@@ -31,7 +31,7 @@ export const MonthlyFinancialReportModal: React.FC<MonthlyFinancialReportModalPr
   products = {},
   expenses = [],
   dailyClosings = [],
-  shopName = "RTG-GEARX",
+  shopName = "RTG-SYSTEM",
   onClose,
   onRefreshOrders,
 }) => {

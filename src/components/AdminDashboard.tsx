@@ -1,17 +1,20 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { StoreSubscriber, SubscriptionPlan } from "../types";
 import { RtgLogo } from "./RtgLogo";
-import {
-  MASTER_SUBSCRIPTIONS_SCRIPT_CODE,
-  STORE_ENGINE_SCRIPT_CODE,
-} from "../data/appsScriptTemplates";
+import { MASTER_SERVER_V5_SCRIPT_CODE } from "../data/appsScriptTemplates";
 import {
   cloudGetSubscribers,
   cloudGetMasterConfig,
+  cloudGetDarbSettings,
   cloudSaveMasterSettings,
+  cloudSaveDarbSettings,
+  cloudResetStorePassword,
+  cloudTerminateStoreSession,
   cloudSaveSubscriptionPlans,
   cloudTestMasterConnection,
+  cloudVerifyMasterAdmin,
   normalizeScriptUrl,
+  DarbSettingsStatus,
 } from "../services/cloudService";
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
@@ -32,11 +35,11 @@ import {
 
 interface AdminDashboardProps {
   subscribers: StoreSubscriber[];
-  onAddSubscriber: (sub: StoreSubscriber) => void;
+  onAddSubscriber: (sub: StoreSubscriber) => Promise<{ success: boolean; message?: string; sheetId?: string }>;
   onUpdateSubscriber: (id: string, sub: StoreSubscriber) => void;
   onDeleteSubscriber: (id: string, storeCode?: string, username?: string) => void;
   onSyncSubscribers?: (subs: StoreSubscriber[]) => void;
-  onLoginAsStore: (sub: StoreSubscriber) => void;
+  onLoginAsStore: (sub: StoreSubscriber) => void | Promise<void>;
   onClose: () => void;
   adminPassword: string;
   onChangeAdminPassword: (newPass: string) => void;
@@ -83,7 +86,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingStore, setEditingStore] = useState<StoreSubscriber | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
-  const [showPasswordMap, setShowPasswordMap] = useState<Record<string, boolean>>({});
+  const [resetPasswordStore, setResetPasswordStore] = useState<StoreSubscriber | null>(null);
+  const [resetPasswordInput, setResetPasswordInput] = useState("");
+  const [resetPasswordSaved, setResetPasswordSaved] = useState(false);
+  const [isResettingStorePassword, setIsResettingStorePassword] = useState(false);
+  const [busyStoreAction, setBusyStoreAction] = useState<string | null>(null);
+  const [isAddingStore, setIsAddingStore] = useState(false);
 
   // Add Form State
   const [newStoreName, setNewStoreName] = useState("");
@@ -91,7 +99,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPhone, setNewPhone] = useState("");
-  const [newCloudUrl, setNewCloudUrl] = useState("");
   const [newPlan, setNewPlan] = useState<"تجريبي" | "شهري" | "سنوي" | "دائم VIP">("شهري");
   const [newStartDate, setNewStartDate] = useState(new Date().toISOString().split("T")[0]);
   const [newEndDate, setNewEndDate] = useState(() => {
@@ -132,6 +139,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // System License Code State
   const [sysCodeInput, setSysCodeInput] = useState(() => systemCode || getSystemCode());
   const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [darbApiKeyInput, setDarbApiKeyInput] = useState("");
+  const [darbAccountIdInput, setDarbAccountIdInput] = useState("");
+  const [darbWebhookSecretInput, setDarbWebhookSecretInput] = useState("");
+  const [darbSettings, setDarbSettings] = useState<DarbSettingsStatus | null>(null);
+  const [isLoadingDarbSettings, setIsLoadingDarbSettings] = useState(false);
+  const [isSavingDarbSettings, setIsSavingDarbSettings] = useState(false);
+  const darbWebhookEndpoint = useMemo(() => {
+    const url = normalizeScriptUrl(masterUrlInput.trim() || masterScriptUrl.trim()).url;
+    if (!url) return "";
+    return `${url}${url.includes("?") ? "&" : "?"}action=darbWebhook`;
+  }, [masterUrlInput, masterScriptUrl]);
 
   // Sync plans if prop updates
   useEffect(() => {
@@ -146,6 +164,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setSysCodeInput(systemCode);
     }
   }, [systemCode]);
+
+  useEffect(() => {
+    if (activeAdminTab !== "settings") return;
+    const url = masterScriptUrl.trim();
+    if (!url) {
+      setDarbSettings(null);
+      return;
+    }
+    setIsLoadingDarbSettings(true);
+    cloudGetDarbSettings(url)
+      .then((settings) => {
+        setDarbSettings(settings);
+        if (settings?.accountId) setDarbAccountIdInput(settings.accountId);
+      })
+      .catch(() => setDarbSettings(null))
+      .finally(() => setIsLoadingDarbSettings(false));
+  }, [activeAdminTab, masterScriptUrl]);
 
   // Code Viewer state in Cloud Tab
   const [activeScriptView, setActiveScriptView] = useState<"master" | "store">("master");
@@ -219,10 +254,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const generateRandomPassword = () => {
-    const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
+    const randomValues = new Uint32Array(12);
+    crypto.getRandomValues(randomValues);
     let res = "";
-    for (let i = 0; i < 6; i++) {
-      res += chars.charAt(Math.floor(Math.random() * chars.length));
+    for (let i = 0; i < randomValues.length; i++) {
+      res += chars.charAt(randomValues[i] % chars.length);
     }
     return res;
   };
@@ -235,7 +272,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNewUsername(`store_${generatedCode.toLowerCase().replace("-", "")}`);
     setNewPassword(generateRandomPassword());
     setNewPhone("");
-    setNewCloudUrl("");
     setNewPlan("شهري");
     const today = new Date().toISOString().split("T")[0];
     setNewStartDate(today);
@@ -265,7 +301,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // Submit Add Form
-  const handleSubmitAdd = (e: React.FormEvent) => {
+  const handleSubmitAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newStoreName.trim()) {
       showToast("يرجى إدخال اسم المتجر", "error");
@@ -275,6 +311,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       showToast("يرجى إدخال كود المتجر / مفتاح الترخيص", "error");
       return;
     }
+    if (newPassword.trim().length < 5) {
+      showToast("كلمة مرور المالك يجب أن تكون 5 خانات على الأقل", "error");
+      return;
+    }
 
     const cleanCode = newStoreCode.trim().toUpperCase();
     if (subscribers.some((s) => s.storeCode.toUpperCase() === cleanCode)) {
@@ -282,19 +322,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
-    const { url: cleanCloudUrl, warning } = normalizeScriptUrl(newCloudUrl.trim());
-    if (warning) {
-      showToast(warning, "error", 8000);
-    }
-
     const newSub: StoreSubscriber = {
       id: `STORE-${Date.now().toString().slice(-5)}`,
       storeCode: cleanCode,
       username: newUsername.trim() || `store_${cleanCode.toLowerCase()}`,
-      password: newPassword.trim() || "123456",
+      password: newPassword.trim(),
       storeName: newStoreName.trim(),
       phone: newPhone.trim(),
-      cloudUrl: cleanCloudUrl,
+      cloudUrl: "",
       startDate: newStartDate,
       endDate: newEndDate,
       plan: newPlan,
@@ -303,12 +338,83 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       createdAt: new Date().toISOString().split("T")[0],
     };
 
-    onAddSubscriber(newSub);
-    setIsAddOpen(false);
-    showToast(`✓ تم تسجيل "${newSub.storeName}" بنجاح في المنظومة`, "success");
+    setIsAddingStore(true);
+    try {
+      const result = await onAddSubscriber(newSub);
+      if (!result.success) {
+        showToast(result.message || "تعذر إنشاء متجر جديد من الخادم المركزي", "error", 7000);
+        return;
+      }
+      handleCopyCredentials(newSub);
+      setIsAddOpen(false);
+      setNewPassword("");
+      setNewStoreName("");
+      setNewStoreCode("");
+      setNewUsername("");
+      setNewPhone("");
+      setNewNotes("");
+      showToast("✓ تم إنشاء ملف المتجر الخاص وربطه بالخادم المركزي", "success");
+    } catch (error) {
+      console.error("Central store creation failed:", error);
+      showToast("تعذر الاتصال بالخادم المركزي لإنشاء ملف المتجر", "error");
+    } finally {
+      setIsAddingStore(false);
+    }
+  };
 
-    // Copy welcome card for WhatsApp
-    handleCopyCredentials(newSub);
+  const handleResetStorePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPasswordStore) return;
+    const password = resetPasswordInput.trim();
+    if (password.length < 5) {
+      showToast("كلمة مرور المتجر يجب أن تكون 5 خانات على الأقل", "error");
+      return;
+    }
+    const url = masterUrlInput.trim() || masterScriptUrl.trim();
+    if (!url) {
+      showToast("رابط الخادم المركزي غير مضبوط", "error");
+      return;
+    }
+    setIsResettingStorePassword(true);
+    try {
+      const result = await cloudResetStorePassword(url, resetPasswordStore.storeCode, password);
+      if (!result.success) {
+        showToast(result.message || "تعذر إعادة تعيين كلمة المرور", "error");
+        return;
+      }
+      setResetPasswordSaved(true);
+      showToast("تم تغيير كلمة المرور وإنهاء الجلسة القديمة. أرسل كلمة المرور الجديدة للمتجر.", "success", 7000);
+    } finally {
+      setIsResettingStorePassword(false);
+    }
+  };
+
+  const handleTerminateStoreSession = async (sub: StoreSubscriber) => {
+    const url = masterUrlInput.trim() || masterScriptUrl.trim();
+    if (!url) {
+      showToast("رابط الخادم المركزي غير مضبوط", "error");
+      return;
+    }
+    setBusyStoreAction(`${sub.storeCode}:session`);
+    try {
+      const result = await cloudTerminateStoreSession(url, sub.storeCode);
+      if (!result.success) {
+        showToast(result.message || "تعذر إنهاء جلسة المتجر", "error");
+        return;
+      }
+      showToast(`تم إنهاء الجلسة الحالية لمتجر "${sub.storeName}"`, "success");
+    } finally {
+      setBusyStoreAction(null);
+    }
+  };
+
+  const handleSupportLogin = async (sub: StoreSubscriber) => {
+    setBusyStoreAction(`${sub.storeCode}:support`);
+    try {
+      await onLoginAsStore(sub);
+    } finally {
+      setBusyStoreAction(null);
+    }
   };
 
   // Edit Store Submit
@@ -316,15 +422,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.preventDefault();
     if (!editingStore) return;
 
-    const { url: cleanCloudUrl, warning } = normalizeScriptUrl(editingStore.cloudUrl || "");
-    if (warning) {
-      showToast(warning, "error", 8000);
-    }
-
     const updatedSub: StoreSubscriber = {
       ...editingStore,
       storeCode: editingStore.storeCode.trim().toUpperCase(),
-      cloudUrl: cleanCloudUrl,
+      cloudUrl: "",
     };
 
     onUpdateSubscriber(editingStore.id, updatedSub);
@@ -356,24 +457,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     showToast(`تم تغيير حالة متجر "${sub.storeName}" إلى: (${nextStatus})`, "info");
   };
 
-  // Copy Store Credentials to WhatsApp Ready Format
   const handleCopyCredentials = (sub: StoreSubscriber) => {
     const text =
-      `📋 *بيانات تفعيل واشتراك منظومة RTG-SESTEM*\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `🏬 *اسم المتجر:* ${sub.storeName}\n` +
-      `🔑 *كود الترخيص:* ${sub.storeCode}\n` +
-      `👤 *اسم المستخدم:* ${sub.username}\n` +
-      `🔒 *كلمة المرور:* ${sub.password}\n` +
-      `📅 *تاريخ البدء:* ${sub.startDate}\n` +
-      `⏳ *تاريخ الانتهاء:* ${sub.endDate} (${sub.plan})\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `🌐 *رابط الدخول للمنظومة:* ${window.location.origin}\n` +
-      `⚡ *دعم فني واستفسارات:* 0934590635\n` +
-      `شكراً لثقتكم بمنظومة RTG-SESTEM.`;
-
-    navigator.clipboard.writeText(text);
-    showToast("✓ تم نسخ بيانات الدخول المنسقة للواتساب!", "success");
+      `بيانات تفعيل منظومة RTG-SYSTEM\n` +
+      `المتجر: ${sub.storeName}\n` +
+      `كود الترخيص: ${sub.storeCode}\n` +
+      `اسم المستخدم: ${sub.username}\n` +
+      `كلمة المرور: ${sub.password}\n` +
+      `انتهاء الاشتراك: ${sub.endDate} (${sub.plan})\n` +
+      `رابط الدخول: ${window.location.origin}`;
+    navigator.clipboard.writeText(text).then(
+      () => showToast("تم نسخ بيانات الدخول الجديدة؛ أرسلها لصاحب المتجر", "success"),
+      () => showToast("تعذر النسخ التلقائي؛ انسخ كلمة المرور من النافذة", "info")
+    );
   };
 
   // Cloud Sync state
@@ -480,10 +576,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Handle Admin Password Change
   const handleChangePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (currPassInput !== adminPassword) {
-      showToast("كلمة المرور الحالية غير صحيحة", "error");
-      return;
-    }
     if (!newPassInput.trim() || newPassInput.length < 5) {
       showToast("كلمة المرور الجديدة يجب أن تكون 5 خانات على الأقل", "error");
       return;
@@ -494,19 +586,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     const updatedPass = newPassInput.trim();
-    onChangeAdminPassword(updatedPass);
+    const url = masterUrlInput.trim() || masterScriptUrl.trim();
+    if (!url) {
+      showToast("أدخل رابط الخادم المركزي أولاً", "error");
+      return;
+    }
+    const currentCheck = await cloudVerifyMasterAdmin(url, currPassInput.trim());
+    if (!currentCheck.matched) {
+      showToast(currentCheck.message || "كلمة المرور الحالية غير صحيحة", "error");
+      return;
+    }
+    const saved = await cloudSaveMasterSettings(url, { adminPassword: updatedPass });
+    if (!saved) {
+      showToast("تعذر حفظ كلمة المرور الجديدة في الخادم المركزي", "error");
+      return;
+    }
+    onChangeAdminPassword("");
     setCurrPassInput("");
     setNewPassInput("");
     setConfirmPassInput("");
     showToast("✓ تم تحديث كلمة مرور الأدمن بنجاح!", "success");
-
-    const url = masterUrlInput.trim() || masterScriptUrl.trim();
-    if (url) {
-      try {
-        await cloudSaveMasterSettings(url, { adminPassword: updatedPass });
-        showToast("✓ تم حفظ كلمة المرور في قاعدة البيانات السحابية (جوجل شيت)", "info");
-      } catch {}
-    }
   };
 
   // Handle System License Code Change
@@ -538,7 +637,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setPlanPriceInput(45);
     setPlanOriginalPriceInput("");
     setPlanBadgeInput("");
-    setPlanFeaturesInput("كشير بيع سريع ومباشر\nإدارة المخزون والتنبيه بالنواقص\nمزامنة سحابية لحظية 24/7\nطباعة إيصالات احترافية");
+    setPlanFeaturesInput("كاشير بيع سريع ومباشر\nإدارة المخزون والتنبيه بالنواقص\nمزامنة سحابية لحظية 24/7\nطباعة إيصالات احترافية");
     setIsPlanModalOpen(true);
   };
 
@@ -707,6 +806,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     showToast("تمت استعادة الروابط الافتراضية", "info");
   };
 
+  const handleRefreshDarbSettings = async () => {
+    const url = masterUrlInput.trim() || masterScriptUrl.trim();
+    if (!url) {
+      showToast("احفظ رابط الخادم المركزي أولاً", "error");
+      return;
+    }
+    setIsLoadingDarbSettings(true);
+    try {
+      const status = await cloudGetDarbSettings(url);
+      setDarbSettings(status);
+      if (status?.accountId) setDarbAccountIdInput(status.accountId);
+      if (status) showToast("تم تحديث حالة إعدادات درب السبيل", "success");
+      else showToast("لم يستجب الخادم. انشر نسخة الخادم المركزي المحدّثة أولاً.", "error", 7000);
+    } finally {
+      setIsLoadingDarbSettings(false);
+    }
+  };
+
+  const handleSaveDarbSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = masterUrlInput.trim() || masterScriptUrl.trim();
+    if (!url) {
+      showToast("احفظ رابط الخادم المركزي أولاً", "error");
+      return;
+    }
+    if (!darbAccountIdInput.trim() && !darbApiKeyInput.trim() && !darbWebhookSecretInput.trim()) {
+      showToast("أدخل معرّف الحساب أو مفتاح API أو سر Webhook لتحديث الإعدادات", "error");
+      return;
+    }
+    setIsSavingDarbSettings(true);
+    try {
+      const result = await cloudSaveDarbSettings(url, {
+        apiKey: darbApiKeyInput.trim(),
+        accountId: darbAccountIdInput.trim(),
+        webhookSecret: darbWebhookSecretInput.trim(),
+      });
+      if (!result.success) {
+        showToast(result.message || "تعذر حفظ إعدادات درب السبيل", "error");
+        return;
+      }
+      setDarbSettings(result.settings || null);
+      setDarbApiKeyInput("");
+      setDarbAccountIdInput("");
+      setDarbWebhookSecretInput("");
+      showToast("تم حفظ إعدادات درب السبيل داخل Script Properties", "success");
+    } finally {
+      setIsSavingDarbSettings(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-[#090d16] text-slate-100 flex flex-col font-['Tajawal',sans-serif] overflow-hidden" dir="rtl">
       {/* ======================= TOP ADMIN BAR ======================= */}
@@ -721,7 +870,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 لوحة الإدارة المركزية
               </h1>
               <span className="text-[10px] font-bold bg-[#c5834e]/20 text-[#c5834e] px-2 py-0.5 rounded-full border border-[#c5834e]/40">
-                RTG-SESTEM MASTER
+                RTG-SYSTEM MASTER
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
@@ -942,8 +1091,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         const daysLeft = calculateDaysRemaining(sub.endDate);
                         const isExpired = daysLeft < 0 || sub.status === "منتهي الصلاحية";
                         const isExpiringSoon = daysLeft >= 0 && daysLeft <= 7;
-                        const showPass = !!showPasswordMap[sub.id];
-
                         return (
                           <tr
                             key={sub.id}
@@ -990,24 +1137,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <span className="text-slate-500 ml-1">يوزر:</span>
                                 <span className="font-bold">{sub.username}</span>
                               </div>
-                              <div className="flex items-center gap-1.5 mt-1">
+                              <div className="flex items-center gap-1.5 mt-1 text-slate-500">
                                 <span className="text-slate-500">باسورد:</span>
-                                <span className="font-bold text-[#c5834e]">
-                                  {showPass ? sub.password : "••••••"}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setShowPasswordMap((prev) => ({
-                                      ...prev,
-                                      [sub.id]: !prev[sub.id],
-                                    }))
-                                  }
-                                  className="text-slate-500 hover:text-slate-300 cursor-pointer text-[10px]"
-                                  title={showPass ? "إخفاء" : "إظهار"}
-                                >
-                                  <i className={`fa-solid ${showPass ? "fa-eye-slash" : "fa-eye"}`}></i>
-                                </button>
+                                <span className="font-bold text-[#c5834e]">مشفّرة</span>
                               </div>
                             </td>
 
@@ -1035,16 +1167,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                             {/* Cloud Sync URL */}
                             <td className="py-3 px-4 text-center">
-                              {sub.cloudUrl ? (
+                              {sub.sheetId ? (
                                 <span
-                                  title={sub.cloudUrl}
+                                  title={`Sheet ID: ${sub.sheetId}`}
                                   className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30"
                                 >
-                                  <i className="fa-solid fa-cloud-check"></i> متصل
+                                  <i className="fa-solid fa-cloud-check"></i> ملف خاص
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 bg-slate-800 px-2 py-0.5 rounded-full border border-slate-700">
-                                  <i className="fa-solid fa-laptop"></i> محلي
+                                  <i className="fa-solid fa-link-slash"></i> غير مربوط
                                 </span>
                               )}
                             </td>
@@ -1067,22 +1199,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {/* Action Controls */}
                             <td className="py-3 px-4">
                               <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                                {/* Login as Store */}
+                                {/* Admin support login, reset password, and terminate the active session */}
                                 <button
-                                  onClick={() => onLoginAsStore(sub)}
-                                  title="تسجيل الدخول المباشر كمتجر لمعاينة نظامه"
-                                  className="px-2 py-1 text-xs font-bold bg-[#c5834e] hover:bg-[#a6632f] text-white rounded-lg cursor-pointer transition-all active:scale-95 shadow-sm"
+                                  onClick={() => handleSupportLogin(sub)}
+                                  disabled={busyStoreAction === `${sub.storeCode}:support`}
+                                  title="دخول كأدمن للدعم، مع تجاوز قفل الجلسة النشطة"
+                                  className="px-2 py-1 text-[11px] font-bold bg-[#c5834e] hover:bg-[#a6632f] text-white rounded-lg cursor-pointer transition-all active:scale-95 shadow-sm disabled:opacity-50"
                                 >
-                                  <i className="fa-solid fa-arrow-right-to-bracket ml-1"></i> دخول
+                                  <i className={`fa-solid ${busyStoreAction === `${sub.storeCode}:support` ? "fa-spinner fa-spin" : "fa-user-shield"} ml-1`}></i> دخول كأدمن
                                 </button>
-
-                                {/* Copy WhatsApp Credentials */}
                                 <button
-                                  onClick={() => handleCopyCredentials(sub)}
-                                  title="نسخ بيانات الدخول كرسالة واتساب منسقة"
-                                  className="px-2 py-1 text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 rounded-lg border border-emerald-500/30 cursor-pointer transition-all"
+                                  onClick={() => {
+                                    setResetPasswordStore(sub);
+                                    setResetPasswordInput("");
+                                    setResetPasswordSaved(false);
+                                  }}
+                                  title="تعيين كلمة مرور جديدة للمتجر"
+                                  className="px-2 py-1 text-[11px] font-bold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 rounded-lg border border-blue-500/30 cursor-pointer transition-all"
                                 >
-                                  <i className="fa-brands fa-whatsapp"></i> بيانات
+                                  <i className="fa-solid fa-key ml-1"></i> إعادة كلمة المرور
+                                </button>
+                                <button
+                                  onClick={() => handleTerminateStoreSession(sub)}
+                                  disabled={busyStoreAction === `${sub.storeCode}:session`}
+                                  title="إنهاء جلسة المتجر الحالية وتسجيل خروج الجهاز"
+                                  className="px-2 py-1 text-[11px] font-bold bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 rounded-lg border border-rose-500/30 cursor-pointer transition-all disabled:opacity-50"
+                                >
+                                  <i className={`fa-solid ${busyStoreAction === `${sub.storeCode}:session` ? "fa-spinner fa-spin" : "fa-right-from-bracket"} ml-1`}></i> إنهاء الجلسة
                                 </button>
 
                                 {/* Quick Renew +1 Month */}
@@ -1200,10 +1343,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="bg-[#121829] p-5 rounded-2xl border border-slate-800 space-y-3">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <i className="fa-solid fa-circle-info text-[#c5834e]"></i>
-                كيف يعمل النظام السحابي لمنظومة RTG-SESTEM؟
+                كيف يعمل النظام السحابي لمنظومة RTG-SYSTEM؟
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed">
-                تحتاج فقط إلى <strong>ملفين اثنين سحابيين</strong> ليعمل كل شيء بأعلى كفاءة وأمان:
+                يعمل النظام الآن عبر <strong>سكربت مركزي واحد</strong> يدير المشتركين وملفات المتاجر:
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
@@ -1212,14 +1355,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#c5834e]">
                       <span className="w-5 h-5 rounded-full bg-[#c5834e]/20 flex items-center justify-center text-[10px]">1</span>
-                      الملف الأول: خادم المشتركين المركزي (Master Server V4.6)
+                      Master Server V5.1 — الخادم المركزي الواحد
                     </div>
                     <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 rounded-full text-[10px] font-bold">
                       Two-Tier Auth + ألوان RTG
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    ملف مركزي خاص بإدارة المنظومة. يحتوي على <strong>زر وقائمة [⚙️ منظومة RTG] في أعلى الشيت</strong>، بضغطة واحدة ينشئ وينسق الأوراق الرسمية بألوان المنظومة (#c5834e و #1e293b). مدمج به ميزة <strong>التحقق الذكي المزدوج (Two-Tier Auth)</strong>: عند إدخال كلمة سر موظف، يتصل الخادم تلقائياً برابط المتجر ويفحص ورقة <span className="text-white font-mono font-bold">Users</span> ليدخله مباشرة بصلاحياته!
+                    سكربت واحد يدير دخول المالك والموظفين، الجلسات، إنشاء ملفات المتاجر من القالب، ومزامنة بيانات المتاجر عبر Sheet ID.
                   </p>
                   <div className="text-[10px] text-[#c5834e] font-bold bg-[#c5834e]/10 p-2 rounded-lg border border-[#c5834e]/30 flex flex-wrap gap-1.5 items-center">
                     <span className="px-1.5 py-0.5 bg-[#121829] rounded text-white">[المشتركون]</span>
@@ -1234,14 +1377,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#c5834e]">
                       <span className="w-5 h-5 rounded-full bg-[#c5834e]/20 flex items-center justify-center text-[10px]">2</span>
-                      الملف الثاني: محرك المتجر الخاص (Store Engine V3.6)
+                      محرك المتجر مدمج داخل السكربت المركزي
                     </div>
                     <span className="px-2 py-0.5 bg-[#c5834e]/20 text-[#c5834e] border border-[#c5834e]/40 rounded-full text-[10px] font-bold">
                       زر تهيئة فوري + إغلاق يومي مستقل
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    ملف مستقل لكل متجر مشترك لضمان خصوصية بياناته 100%. عند لصق الكود وحفظه، يظهر للمشترك <strong>زر وقائمة [⚙️ منظومة RTG] في أعلى الشيت</strong>، بنقرة واحدة ينشئ وينسق 5 أوراق عمل رسمية بألوان المنظومة النحاسية (<span className="text-[#c5834e] font-mono font-bold">#c5834e</span>):
+                    ملف بيانات خاص لكل متجر، من دون سكربت مستقل. ينسخ الخادم القالب ويهيئ ست أوراق عمل بالألوان الرسمية (<span className="text-[#c5834e] font-mono font-bold">#c5834e</span>):
                   </p>
                   <div className="text-[10px] text-[#c5834e] font-bold bg-[#c5834e]/10 p-2 rounded-lg border border-[#c5834e]/30 flex flex-wrap gap-1.5 items-center">
                     <span className="px-1.5 py-0.5 bg-[#121829] rounded text-white">[المنتجات]</span>
@@ -1249,9 +1392,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="px-1.5 py-0.5 bg-[#121829] rounded text-white">[الديون]</span>
                     <span className="px-1.5 py-0.5 bg-[#121829] rounded text-white">[Users - الموظفين والصلاحيات]</span>
                     <span className="px-1.5 py-0.5 bg-[#121829] rounded text-white">[المصروفات والإغلاق اليومي]</span>
+                    <span className="px-1.5 py-0.5 bg-[#121829] rounded text-white">[التوصيل]</span>
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 leading-relaxed">
+              معرّف قالب المتجر V5.1 مضبوط تلقائياً على القالب المحدد. من قائمة <span className="font-mono font-bold">⚙️ منظومة RTG</span> اختر تحديث صفحات النظام والقالب لتجهيز الصفحات والألوان. عند نقل القالب يمكن تجاوز المعرّف الافتراضي عبر <span className="font-mono font-bold">TEMPLATE_ID</span> في Script Properties. لتهيئة كلمة مرور الإدارة، ضعها مؤقتاً في <span className="font-mono font-bold">INITIAL_ADMIN_PASSWORD</span> ثم شغّل <span className="font-mono font-bold">initializeSecurityProperties</span>؛ سيحذف السكربت القيمة المؤقتة ويحفظ التجزئة مع <span className="font-mono font-bold">PASSWORD_SALT</span>.
             </div>
 
             {/* Script Code Viewer & Copy Buttons */}
@@ -1269,25 +1417,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   >
                     1. كود الخادم المركزي (Master Script)
                   </button>
-                  <button
-                    onClick={() => setActiveScriptView("store")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      activeScriptView === "store"
-                        ? "bg-[#c5834e] text-white shadow-sm"
-                        : "bg-slate-800 text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    2. كود محرك المتجر الخاص (Store Engine)
-                  </button>
+                  <span className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300">
+                    المحرك مدمج ولا يحتاج سكربتاً لكل متجر
+                  </span>
                 </div>
 
                 <button
                   onClick={() => {
-                    const code =
-                      activeScriptView === "master"
-                        ? MASTER_SUBSCRIPTIONS_SCRIPT_CODE
-                        : STORE_ENGINE_SCRIPT_CODE;
-                    navigator.clipboard.writeText(code);
+                    navigator.clipboard.writeText(MASTER_SERVER_V5_SCRIPT_CODE);
                     showToast("✓ تم نسخ كود السكريبت بالكامل بنجاح!", "success");
                   }}
                   className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
@@ -1308,7 +1445,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </span>
                   </div>
                   <span className="hidden sm:inline-block text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded font-mono font-bold">
-                    V4.6 Two-Tier & Auto-Setup
+                    V5.1 Sessions + SHA-256 + One Script
                   </span>
                 </div>
               )}
@@ -1319,20 +1456,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="w-2 h-2 rounded-full bg-[#c5834e] animate-pulse"></span>
                     <span className="font-bold text-[#c5834e]">التهيئة التلقائية، عزل الصلاحيات، والإغلاق المستقل:</span>
                     <span className="text-[11px] text-slate-300">
-                      يظهر زر وقائمة <strong className="text-white bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700">[⚙️ منظومة RTG]</strong> في أعلى شيت المتجر، بضغطة واحدة ينشئ الأوراق الخمسة ([المنتجات]، [الفواتير]، [الديون]، [Users]، [المصروفات والإغلاق اليومي]) ويدعم حفظ الإغلاق اليومي المستقل لكل حساب بدقة.
+                      تدار ملفات المتاجر من السكربت المركزي، ويهيئ لكل قالب ست أوراق ([المنتجات]، [الفواتير]، [الديون]، [Users]، [المصروفات والإغلاق اليومي]، [التوصيل]).
                     </span>
                   </div>
                   <span className="hidden sm:inline-block text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded font-mono font-bold">
-                    V3.6 Cloud Closing & RBAC Ready
+                    V5.1 Store Engine Included
                   </span>
                 </div>
               )}
 
               {/* Code Box */}
               <div className="p-4 bg-[#090d16] font-mono text-xs text-slate-300 overflow-x-auto max-h-[420px] select-all leading-relaxed whitespace-pre" dir="ltr">
-                {activeScriptView === "master"
-                  ? MASTER_SUBSCRIPTIONS_SCRIPT_CODE
-                  : STORE_ENGINE_SCRIPT_CODE}
+                {MASTER_SERVER_V5_SCRIPT_CODE}
               </div>
             </div>
           </div>
@@ -1761,7 +1896,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div>
                     <h3 className="text-sm font-bold text-white">رابط الخادم السحابي المركزي (Master Cloud Web App URL)</h3>
                     <p className="text-[11px] text-slate-400">
-                      رابط تطبيق جوجل شيت المنشور كـ Web App مع صلاحية (Anyone)
+                      رابط Apps Script المنشور الذي يخدم الموقع، وغالباً ينتهي بـ /exec. ليس رابط الموقع المحلي ولا رابط ملف Google Sheets.
                     </p>
                   </div>
                 </div>
@@ -1821,7 +1956,105 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* 2. SYSTEM LICENSE CODE */}
+            {/* 2. DARB AL-SABIL API & WEBHOOK SETTINGS */}
+            <div className="bg-[#121829] p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-cyan-500/10 text-cyan-300 flex items-center justify-center text-sm">
+                    <i className="fa-solid fa-truck-fast"></i>
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">إعدادات درب السبيل (API و Webhook)</h3>
+                    <p className="text-[11px] text-slate-400">تُحفظ المفاتيح في Script Properties ولا تظهر في Google Sheets.</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshDarbSettings}
+                  disabled={isLoadingDarbSettings}
+                  className="px-3 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 text-[11px] font-bold text-slate-200 disabled:opacity-50 cursor-pointer"
+                >
+                  <i className={`fa-solid ${isLoadingDarbSettings ? "fa-spinner fa-spin" : "fa-rotate"} ml-1.5`}></i>
+                  تحديث الحالة
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="bg-[#090d16] rounded-xl border border-slate-800 p-3 flex items-center justify-between gap-3">
+                  <span className="text-slate-300">إعداد API</span>
+                  <span className={`font-bold ${darbSettings?.apiKeyConfigured && darbSettings.accountId ? "text-emerald-400" : "text-amber-300"}`}>
+                    {isLoadingDarbSettings ? "جاري القراءة..." : darbSettings?.apiKeyConfigured && darbSettings.accountId ? "المفتاح والحساب محفوظان" : "لم تكتمل الإعدادات"}
+                  </span>
+                </div>
+                <div className="bg-[#090d16] rounded-xl border border-slate-800 p-3 flex items-center justify-between gap-3">
+                  <span className="text-slate-300">Webhook</span>
+                  <span className={`font-bold ${darbSettings?.webhookSecretConfigured ? "text-cyan-300" : "text-slate-400"}`}>
+                    {darbSettings?.webhookSecretConfigured ? "سر التحقق محفوظ" : "أضف سر التحقق عند توفره"}
+                  </span>
+                </div>
+              </div>
+
+              {darbWebhookEndpoint && <label className="block text-[10px] font-bold text-slate-400">
+                رابط استقبال Webhook بعد نشر الخادم المركزي
+                <input readOnly value={darbWebhookEndpoint} dir="ltr" className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-[10px] text-slate-300" />
+              </label>}
+
+              <form onSubmit={handleSaveDarbSettings} className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    مفتاح API
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={darbApiKeyInput}
+                      onChange={(event) => setDarbApiKeyInput(event.target.value)}
+                      placeholder={darbSettings?.apiKeyConfigured ? "مفتاح محفوظ (اتركه كما هو)" : "أدخل المفتاح عند توفره"}
+                      className="mt-1.5 w-full px-3 py-2.5 bg-[#090d16] border border-slate-700 rounded-xl text-xs text-white outline-none focus:border-cyan-400"
+                      dir="ltr"
+                    />
+                  </label>
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    معرّف الحساب
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={darbAccountIdInput}
+                      onChange={(event) => setDarbAccountIdInput(event.target.value)}
+                      placeholder="X-ACCOUNT-ID"
+                      className="mt-1.5 w-full px-3 py-2.5 bg-[#090d16] border border-slate-700 rounded-xl text-xs font-mono text-white outline-none focus:border-cyan-400"
+                      dir="ltr"
+                    />
+                  </label>
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    سر Webhook (اختياري)
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={darbWebhookSecretInput}
+                      onChange={(event) => setDarbWebhookSecretInput(event.target.value)}
+                      placeholder={darbSettings?.webhookSecretConfigured ? "سر محفوظ (اتركه كما هو)" : "يُستخدم عند تفعيل Webhook"}
+                      className="mt-1.5 w-full px-3 py-2.5 bg-[#090d16] border border-slate-700 rounded-xl text-xs text-white outline-none focus:border-cyan-400"
+                      dir="ltr"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-[10px] text-slate-500 leading-relaxed">
+                    تُرسل طلبات درب السبيل من Apps Script فقط؛ أدخل بيانات API هنا بعد نشر الخادم المركزي.
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={isSavingDarbSettings}
+                    className="shrink-0 px-4 py-2.5 bg-cyan-700 hover:bg-cyan-600 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <i className={`fa-solid ${isSavingDarbSettings ? "fa-spinner fa-spin" : "fa-floppy-disk"}`}></i>
+                    {isSavingDarbSettings ? "جاري الحفظ..." : "حفظ إعدادات درب"}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* 3. SYSTEM LICENSE CODE */}
             <div className="bg-[#121829] p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
               <div className="flex items-center gap-2.5 border-b border-slate-800 pb-3">
                 <div className="w-8 h-8 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center text-sm">
@@ -1869,7 +2102,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div>
                   <h3 className="text-sm font-bold text-white">تغيير كلمة مرور الإدارة (Master Admin Password)</h3>
                   <p className="text-[11px] text-slate-400">
-                    كلمة المرور المستخدمة للدخول للوحة الإدارة عبر القفل السري
+                    تحفظ تجزئة كلمة المرور في خصائص الخادم المركزي، ولا تُكتب كلمة المرور في Google Sheets.
                   </p>
                 </div>
               </div>
@@ -1924,7 +2157,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="w-full sm:w-auto px-5 bg-[#c5834e] hover:bg-[#a6632f] text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer shadow-md transition-all active:scale-95"
                 >
                   <i className="fa-solid fa-lock"></i>
-                  <span>حفظ وتحديث كلمة المرور في المنظومة وجوجل شيت</span>
+                  <span>حفظ كلمة المرور المشفّرة في الخادم المركزي</span>
                 </button>
               </form>
             </div>
@@ -1956,7 +2189,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>2. ورقة "الإعدادات وبيانات المنظومة"</span>
                   </div>
                   <p className="text-[10px] text-slate-400 leading-relaxed">
-                    تحفظ كود المنظومة (System Code)، كلمة مرور الإدارة المركزية، ورابط الخادم السحابي المركزي دائماً.
+                    تحفظ كود المنظومة ورابط الخادم المركزي. تجزئة كلمة مرور الإدارة تحفظ في Script Properties.
                   </p>
                 </div>
 
@@ -2182,20 +2415,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Cloud Sync URL */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                  رابط الخادم السحابي الخاص بالمتجر (اختياري)
-                </label>
-                <input
-                  type="url"
-                  value={newCloudUrl}
-                  onChange={(e) => setNewCloudUrl(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="w-full px-3 py-2 bg-[#090d16] border border-slate-700 rounded-lg text-xs font-mono text-white outline-none focus:border-[#c5834e]"
-                />
-              </div>
-
               {/* Notes */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-300 mb-1">
@@ -2213,9 +2432,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="grid grid-cols-2 gap-2 pt-2">
                 <button
                   type="submit"
-                  className="bg-[#c5834e] hover:bg-[#a6632f] text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all active:scale-95"
+                  disabled={isAddingStore}
+                  className="bg-[#c5834e] hover:bg-[#a6632f] text-white font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all active:scale-95 disabled:opacity-50"
                 >
-                  <i className="fa-solid fa-check"></i> حفظ وإصدار الترخيص
+                  <i className={`fa-solid ${isAddingStore ? "fa-spinner fa-spin" : "fa-check"}`}></i>
+                  {isAddingStore ? "جاري إنشاء ملف المتجر..." : "إنشاء المتجر وربطه"}
                 </button>
                 <button
                   type="button"
@@ -2365,19 +2586,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                  رابط الخادم السحابي الخاص بالمتجر
-                </label>
-                <input
-                  type="url"
-                  value={editingStore.cloudUrl}
-                  onChange={(e) => setEditingStore({ ...editingStore, cloudUrl: e.target.value })}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="w-full px-3 py-2 bg-[#090d16] border border-slate-700 rounded-lg text-xs font-mono text-white outline-none focus:border-[#c5834e]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-300 mb-1">
                   حالة الاشتراك
                 </label>
                 <select
@@ -2425,6 +2633,86 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {resetPasswordStore && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[80] flex items-center justify-center p-4 animate-fadeInUp">
+          <form
+            onSubmit={handleResetStorePassword}
+            className="bg-[#121829] rounded-2xl border border-slate-800 p-5 w-full max-w-md shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
+              <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-300 flex items-center justify-center">
+                <i className="fa-solid fa-key"></i>
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">إعادة تعيين كلمة المرور</h3>
+                <p className="text-[11px] text-slate-400">{resetPasswordStore.storeName} · {resetPasswordStore.storeCode}</p>
+              </div>
+            </div>
+            <label className="block text-[11px] font-bold text-slate-300">
+              كلمة المرور الجديدة
+              <div className="flex gap-2 mt-1.5">
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  autoFocus
+                  readOnly={resetPasswordSaved}
+                  value={resetPasswordInput}
+                  onChange={(event) => setResetPasswordInput(event.target.value)}
+                  placeholder="اكتب كلمة مرور جديدة"
+                  className="flex-1 px-3 py-2.5 bg-[#090d16] border border-slate-700 rounded-xl text-sm font-mono text-white outline-none focus:border-[#c5834e]"
+                />
+                <button
+                  type="button"
+                  disabled={resetPasswordSaved}
+                  onClick={() => setResetPasswordInput(generateRandomPassword())}
+                  className="px-3 bg-slate-800 hover:bg-slate-700 rounded-xl text-[#c5834e] cursor-pointer disabled:opacity-40"
+                  title="توليد كلمة مرور"
+                >
+                  <i className="fa-solid fa-wand-magic-sparkles"></i>
+                </button>
+              </div>
+            </label>
+            <p className="text-[11px] text-amber-200/80 leading-relaxed">
+              {resetPasswordSaved
+                ? "تم الحفظ. انسخ كلمة المرور الجديدة الآن؛ لا يمكن استرجاعها من الجدول."
+                : "بعد الحفظ تُنهى الجلسة المفتوحة. احتفظ بكلمة المرور الجديدة وأرسلها لصاحب المتجر؛ لا يمكن استرجاعها من الجدول."}
+            </p>
+            <div className="flex gap-2">
+              {resetPasswordSaved ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCopyCredentials({ ...resetPasswordStore, password: resetPasswordInput });
+                    setResetPasswordStore(null);
+                    setResetPasswordInput("");
+                    setResetPasswordSaved(false);
+                  }}
+                  className="flex-1 py-2.5 bg-emerald-700 hover:bg-emerald-600 rounded-xl text-xs font-bold text-white cursor-pointer"
+                >
+                  <i className="fa-solid fa-copy ml-1.5"></i> نسخ كلمة المرور وإغلاق
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={isResettingStorePassword}
+                  className="flex-1 py-2.5 bg-[#c5834e] hover:bg-[#a6632f] rounded-xl text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {isResettingStorePassword ? "جاري الحفظ..." : "حفظ كلمة المرور الجديدة"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setResetPasswordStore(null); setResetPasswordInput(""); setResetPasswordSaved(false); }}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -2535,7 +2823,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   rows={4}
                   value={planFeaturesInput}
                   onChange={(e) => setPlanFeaturesInput(e.target.value)}
-                  placeholder="كشير بيع سريع ومباشر&#10;إدارة المخزون والتنبيه بالنواقص&#10;مزامنة سحابية لحظية 24/7"
+                  placeholder="كاشير بيع سريع ومباشر&#10;إدارة المخزون والتنبيه بالنواقص&#10;مزامنة سحابية لحظية 24/7"
                   className="w-full px-3 py-2 bg-[#090d16] border border-slate-700 rounded-lg text-xs text-white outline-none focus:border-[#c5834e] leading-relaxed resize-none"
                 ></textarea>
                 <p className="text-[10px] text-slate-500 mt-1">

@@ -1,4 +1,4 @@
-// Apps Script Code Templates & Instructions for RTG-SESTEM
+// Apps Script Code Templates & Instructions for RTG-SYSTEM
 // Note: Words referencing "Google Sheet" are not displayed in public UI;
 // In UI, it is presented as "الخادم السحابي الذكي" & "محرك المزامنة السحابية".
 
@@ -43,7 +43,10 @@ function onOpen() {
   try {
     var ui = SpreadsheetApp.getUi();
     ui.createMenu('⚙️ منظومة RTG')
-      .addItem('🚀 تهيئة صفحات وألوان الخادم المركزي (نقرة واحدة)', 'setupMasterSheet')
+      .addItem('🔄 تحديث جميع صفحات النظام والقالب (نقرة واحدة)', 'updateAllRtgPages')
+      .addItem('🚀 تهيئة صفحات وألوان الخادم المركزي', 'setupMasterSheet')
+      .addItem('🔐 تجهيز خصائص الأمان', 'initializeSecurityProperties')
+      .addItem('🧩 تهيئة قالب المتجر بست أوراق', 'initializeStoreTemplate')
       .addSeparator()
       .addItem('🎨 تطبيق ثيم وألوان RTG البرونزية', 'setupMasterSheet')
       .addItem('📊 فحص المشتركين والتراخيص السحابية', 'checkMasterStatus')
@@ -308,7 +311,7 @@ function doGet(e) {
     if (action === "verifyAdminPassword" || action === "checkAdminPassword") {
       var passToCheck = (params.password || params.adminPassword || "").toString().trim();
       var currentSettings = readSettingsSheet(ss);
-      var currentPass = (currentSettings.adminPassword || "rtg@admin2025").toString().trim();
+      var currentPass = (currentSettings.adminPassword || "").toString().trim();
       var isMatch = Boolean(passToCheck && passToCheck === currentPass);
       return respondOutput({
         success: true,
@@ -482,7 +485,7 @@ function readSettingsSheet(ss) {
   var data = sheet.getDataRange().getValues();
   var settings = {
     masterScriptUrl: "",
-    adminPassword: "rtg@admin2025",
+    adminPassword: "",
     systemCode: "RTG-SYSTEM-2025",
     systemName: "RTG-SYSTEM",
     supportPhone: "0912345678",
@@ -821,23 +824,6 @@ function setupMasterSheet() {
   sheetSubs.setColumnWidth(10, 110);
   sheetSubs.setColumnWidth(11, 200);
 
-  // إضافة متجر تجريبي / أساسي إذا كانت الورقة فارغة
-  if (sheetSubs.getLastRow() <= 1) {
-    sheetSubs.appendRow([
-      "RTG-101",
-      "محمد 2005",
-      "20052005",
-      "متجر RTG System",
-      "0910000000",
-      "",
-      "2025-01-01",
-      "2026-12-31",
-      "سنوي",
-      "نشط",
-      "المتجر الرئيسي لمنظومة RTG"
-    ]);
-  }
-
   // 2. ورقة الإعدادات وبيانات المنظومة (اللون الكحلي الداكن #1e293b)
   var sheetSettings = getOrCreateSheet(ss, "الإعدادات وبيانات المنظومة");
   var setHeaders = ["المفتاح (Key)", "القيمة (Value)", "الوصف (Description)", "تاريخ التحديث"];
@@ -852,7 +838,6 @@ function setupMasterSheet() {
     var now = new Date().toISOString();
     var defaultSettings = [
       ["masterScriptUrl", "", "رابط الخادم السحابي المركزي للمنظومة", now],
-      ["adminPassword", "rtg@admin2025", "كلمة سر الماستر أدمن المركزية", now],
       ["systemCode", "RTG-SYSTEM-2025", "كود النظام والترخيص الرئيسي للمتجر", now],
       ["systemName", "RTG-SYSTEM", "اسم المنظومة الرسمي", now],
       ["supportPhone", "0912345678", "هاتف الدعم الفني وخدمة العملاء", now]
@@ -984,9 +969,990 @@ function showAboutMaster() {
 }
 `;
 
+// One deployable Apps Script project for both the master database and every store.
+// Store Engine handlers are folded into the master project and run against the
+// subscriber's Sheet ID after its session token is checked.
+const MASTER_SERVER_V5_HELPERS = `
+var RTG_CURRENT_STORE_SPREADSHEET = null;
+var RTG_MASTER_HEADERS_V5 = [
+  "كود المتجر", "اسم المستخدم", "password_hash", "اسم المتجر", "رقم الهاتف", "Sheet ID",
+  "تاريخ البدء", "تاريخ الانتهاء", "الباقة", "الحالة", "ملاحظات", "active_token", "token_expires", "legacy_server_url_archived"
+];
+
+function getStoreSpreadsheet_() {
+  return RTG_CURRENT_STORE_SPREADSHEET || SpreadsheetApp.getActiveSpreadsheet();
+}
+
+function getScriptProperties_() {
+  return PropertiesService.getScriptProperties();
+}
+
+function ensureSecurityProperties_(ss) {
+  var props = getScriptProperties_();
+  var salt = props.getProperty("PASSWORD_SALT");
+  if (!salt) {
+    salt = Utilities.getUuid() + Utilities.getUuid();
+    props.setProperty("PASSWORD_SALT", salt);
+  }
+
+  var initialPassword = props.getProperty("INITIAL_ADMIN_PASSWORD");
+  if (initialPassword) {
+    props.setProperty("ADMIN_PASSWORD_HASH", hashPassword_(initialPassword, "master-admin"));
+    props.deleteProperty("INITIAL_ADMIN_PASSWORD");
+  }
+
+  var adminHash = props.getProperty("ADMIN_PASSWORD_HASH");
+  var settings = ss.getSheetByName("الإعدادات وبيانات المنظومة");
+  if (!adminHash && settings && settings.getLastRow() > 1) {
+    var values = settings.getDataRange().getValues();
+    for (var i = 1; i < values.length; i++) {
+      if ((values[i][0] || "").toString().trim() === "adminPassword") {
+        var legacyPassword = (values[i][1] || "").toString();
+        if (legacyPassword) props.setProperty("ADMIN_PASSWORD_HASH", hashPassword_(legacyPassword, "master-admin"));
+        settings.getRange(i + 1, 2).clearContent();
+        settings.getRange(i + 1, 1).setValue("adminPasswordHashStoredInScriptProperties");
+        break;
+      }
+    }
+  }
+}
+
+function initializeSecurityProperties() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureSecurityProperties_(ss);
+  SpreadsheetApp.getUi().alert("تم تجهيز الملح وتخزين تجزئة كلمة مرور الأدمن في Script Properties. حُذفت INITIAL_ADMIN_PASSWORD بعد تحويلها إلى تجزئة.");
+}
+
+function getStoreTemplateId_() {
+  return String(getScriptProperties_().getProperty("TEMPLATE_ID") || "1bVD1jXL5cbTFchU1SwSc5s0N4gcpoSsO2IO3Q83uFXQ").trim();
+}
+
+function initializeStoreTemplate() {
+  var templateId = getStoreTemplateId_();
+  ensurePrivateSpreadsheet_(templateId);
+  RTG_CURRENT_STORE_SPREADSHEET = SpreadsheetApp.openById(templateId);
+  try { setupStoreSheets(); } finally { RTG_CURRENT_STORE_SPREADSHEET = null; }
+}
+
+function updateAllRtgPages() {
+  setupMasterSheet();
+  initializeStoreTemplate();
+  SpreadsheetApp.getUi().alert("تم تحديث صفحات الخادم المركزي وقالب المتجر بالكامل.");
+}
+
+function hashPassword_(password, accountKey) {
+  var salt = getScriptProperties_().getProperty("PASSWORD_SALT") || "";
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    salt + "|" + (accountKey || "account") + "|" + String(password || ""),
+    Utilities.Charset.UTF_8
+  );
+  var hex = "";
+  for (var i = 0; i < digest.length; i++) {
+    var n = (digest[i] + 256) % 256;
+    hex += (n < 16 ? "0" : "") + n.toString(16);
+  }
+  return "sha256$" + hex;
+}
+
+function verifyPassword_(password, accountKey, storedValue) {
+  if (!password || !storedValue) return false;
+  var stored = String(storedValue);
+  if (stored.indexOf("sha256$") === 0) return hashPassword_(password, accountKey) === stored;
+  return String(password) === stored;
+}
+
+function extractSheetId_(value) {
+  var raw = String(value || "").trim();
+  var marker = "/spreadsheets/d/";
+  var at = raw.indexOf(marker);
+  if (at >= 0) raw = raw.substring(at + marker.length).split("/")[0].split("?")[0].split("#")[0];
+  if (raw.length >= 25 && /^[A-Za-z0-9_-]+$/.test(raw)) return raw;
+  return "";
+}
+
+function ensureMasterSchema_(ss) {
+  var sheet = getOrCreateSheet(ss, "المشتركون");
+  var lastCol = Math.max(sheet.getLastColumn(), 11);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var oldSheetIdIndex = headers.indexOf("Sheet ID");
+  var oldServerIndex = headers.indexOf("رابط الخادم الخاص");
+  var legacyArchiveIndex = headers.indexOf("legacy_server_url_archived");
+  var changed = headers[2] !== "password_hash" || oldSheetIdIndex < 0 || headers[11] !== "active_token" || headers[12] !== "token_expires" || legacyArchiveIndex < 0;
+
+  if (changed) {
+    var rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(lastCol, 14)).getValues() : [];
+    for (var r = 0; r < rows.length; r++) {
+      var code = String(rows[r][0] || "").trim();
+      var savedPassword = String(rows[r][2] || "");
+      if (savedPassword && savedPassword.indexOf("sha256$") !== 0) {
+        rows[r][2] = hashPassword_(savedPassword, "store:" + code.toUpperCase());
+      }
+
+      var oldValue = oldSheetIdIndex >= 0 ? rows[r][oldSheetIdIndex] : (oldServerIndex >= 0 ? rows[r][oldServerIndex] : rows[r][5]);
+      var sheetId = extractSheetId_(oldValue);
+      rows[r][5] = sheetId;
+      rows[r][13] = legacyArchiveIndex >= 0 ? (rows[r][legacyArchiveIndex] || "") : (sheetId ? "" : String(oldValue || ""));
+      if (oldValue && !sheetId) {
+        var note = String(rows[r][10] || "");
+        var migrationNote = "يحتاج ترحيل: أضف Sheet ID لملف المتجر";
+        if (note.indexOf(migrationNote) < 0) rows[r][10] = note ? note + " | " + migrationNote : migrationNote;
+      }
+      if (rows[r].length < 14) rows[r].length = 14;
+      rows[r][11] = rows[r][11] || "";
+      rows[r][12] = rows[r][12] || "";
+    }
+
+    sheet.getRange(1, 1, 1, RTG_MASTER_HEADERS_V5.length).setValues([RTG_MASTER_HEADERS_V5]);
+    if (rows.length) sheet.getRange(2, 1, rows.length, RTG_MASTER_HEADERS_V5.length).setValues(rows.map(function(row) {
+      var normalized = row.slice(0, RTG_MASTER_HEADERS_V5.length);
+      while (normalized.length < RTG_MASTER_HEADERS_V5.length) normalized.push("");
+      return normalized;
+    }));
+  }
+  getScriptProperties_().setProperty("SCHEMA_V5_READY", "1");
+  return sheet;
+}
+
+function initializeStoreUserPasswords_(storeSs, storeCode) {
+  var users = storeSs.getSheetByName("Users") || storeSs.getSheetByName("المستخدمين والصلاحيات");
+  if (!users || users.getLastRow() < 2) return;
+  var values = users.getRange(2, 1, users.getLastRow() - 1, Math.max(3, users.getLastColumn())).getValues();
+  for (var i = 0; i < values.length; i++) {
+    var username = String(values[i][0] || "").trim();
+    var password = String(values[i][2] || "");
+    if (username && password && password.indexOf("sha256$") !== 0) {
+      users.getRange(i + 2, 3).setValue(hashPassword_(password, "employee:" + storeCode.toUpperCase() + ":" + username.toLowerCase()));
+    }
+  }
+}
+
+function getSubscriberByKey_(ss, key) {
+  var clean = String(key || "").trim().toLowerCase();
+  if (!clean) return null;
+  var sheet = ensureMasterSchema_(ss);
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    var code = String(data[i][0] || "").trim();
+    var username = String(data[i][1] || "").trim();
+    if (code.toLowerCase() === clean || username.toLowerCase() === clean) {
+      return { row: i + 1, values: data[i], storeCode: code, username: username, sheetId: String(data[i][5] || "").trim() };
+    }
+  }
+  return null;
+}
+
+function storeSessionCache_() {
+  return CacheService.getScriptCache();
+}
+
+function createStoreSession_(ss, storeCode, role, userTitle, username, requestedToken) {
+  var sheet = ensureMasterSchema_(ss);
+  var record = getSubscriberByKey_(ss, storeCode);
+  if (!record) return { success: false, message: "المتجر غير مسجل" };
+  if (!record.sheetId) return { success: false, message: "ملف هذا المتجر غير مربوط بعد. أضف Sheet ID في ورقة المشتركين." };
+  var existing = String(record.values[11] || "");
+  var expiresAt = record.values[12] ? new Date(record.values[12]).getTime() : 0;
+  var now = Date.now();
+  if (existing && expiresAt > now && existing !== String(requestedToken || "")) {
+    return { success: false, message: "الحساب مفتوح حالياً على جهاز آخر" };
+  }
+
+  var token = existing && expiresAt > now ? existing : Utilities.getUuid() + Utilities.getUuid().replace(/-/g, "");
+  var expires = new Date(now + 24 * 60 * 60 * 1000);
+  sheet.getRange(record.row, 12, 1, 2).setValues([[token, expires]]);
+  storeSessionCache_().put("rtg-store:" + token, JSON.stringify({ storeCode: record.storeCode, sheetId: record.sheetId, role: role, userTitle: userTitle || "", username: username || "", row: record.row }), 21600);
+  return { success: true, token: token, expiresAt: expires.toISOString(), sheetId: record.sheetId };
+}
+
+function findStoreSession_(ss, token) {
+  var cleanToken = String(token || "").trim();
+  if (!cleanToken) return null;
+  var cache = storeSessionCache_();
+  var cached = cache.get("rtg-store:" + cleanToken);
+  var info = null;
+  if (cached) {
+    try { info = JSON.parse(cached); } catch (e) { info = null; }
+  }
+  var sheet = ensureMasterSchema_(ss);
+  if (info && info.row) {
+    var rowValues = sheet.getRange(info.row, 1, 1, 13).getValues()[0];
+    if (String(rowValues[11] || "") === cleanToken && new Date(rowValues[12] || 0).getTime() > Date.now() && String(rowValues[9] || "نشط") === "نشط") {
+      info.sheetId = String(rowValues[5] || "");
+      return info;
+    }
+  }
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (String(data[i][11] || "") === cleanToken && new Date(data[i][12] || 0).getTime() > Date.now() && String(data[i][9] || "نشط") === "نشط") {
+      info = { storeCode: String(data[i][0] || ""), sheetId: String(data[i][5] || ""), row: i + 1 };
+      cache.put("rtg-store:" + cleanToken, JSON.stringify(info), 21600);
+      return info;
+    }
+  }
+  cache.remove("rtg-store:" + cleanToken);
+  return null;
+}
+
+function isStoreEngineAction_(action) {
+  return ["getStoreData", "getDailyClosings", "closeDay", "ping", "checkTransaction", "login", "login_user", "verifyEmployee", "getUsers", "get_users", "addUser", "updateUser", "save_user_permissions", "saveUser", "deleteUser", "delete_user", "deleteProduct", "addOrder", "refundOrder", "updateStatus", "deleteOrder", "addProduct", "updateProduct", "updatePrice", "restockProduct", "addOrUpdateDebt", "deleteDebt", "addExpense", "updateExpense", "reopenDay"].indexOf(String(action || "")) >= 0;
+}
+
+function findStoreForLegacyLogin_(ss, params) {
+  var key = String(params.storeCode || params.key || params.username || params.email || "").trim().toLowerCase();
+  return getSubscriberByKey_(ss, key);
+}
+
+function dispatchStoreGet_(e, params) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var action = String((params || {}).action || "");
+  var token = String((params || {}).token || (params || {}).sessionToken || "");
+  var isLogin = action === "login" || action === "login_user" || action === "verifyEmployee";
+  if (action === "ping") {
+    RTG_CURRENT_STORE_SPREADSHEET = ss;
+    return storeDoGet_(e);
+  }
+  if (isLogin) {
+    var legacyRecord = findStoreForLegacyLogin_(ss, params || {});
+    if (!legacyRecord || !legacyRecord.sheetId) return respondStoreOutput_({ success: false, message: "لم يتم ربط ملف المتجر بعد" }, params.callback);
+    RTG_CURRENT_STORE_SPREADSHEET = SpreadsheetApp.openById(legacyRecord.sheetId);
+    initializeStoreUserPasswords_(RTG_CURRENT_STORE_SPREADSHEET, legacyRecord.storeCode);
+    return storeDoGet_(e);
+  }
+  var session = findStoreSession_(ss, token);
+  if (!session || !session.sheetId) return respondStoreOutput_({ success: false, valid: false, message: "انتهت الجلسة أو أن الحساب مفتوح على جهاز آخر. سجّل الدخول من جديد." }, params.callback);
+  RTG_CURRENT_STORE_SPREADSHEET = SpreadsheetApp.openById(session.sheetId);
+  initializeStoreUserPasswords_(RTG_CURRENT_STORE_SPREADSHEET, session.storeCode);
+  return storeDoGet_(e);
+}
+
+function dispatchStorePost_(e, payload) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var action = String((payload || {}).action || "");
+  var token = String((payload || {}).token || (payload || {}).sessionToken || "");
+  var isLogin = action === "login" || action === "login_user" || action === "verifyEmployee";
+  if (isLogin) {
+    var legacyRecord = findStoreForLegacyLogin_(ss, payload || {});
+    if (!legacyRecord || !legacyRecord.sheetId) return respondStoreOutput_({ success: false, message: "لم يتم ربط ملف المتجر بعد" });
+    RTG_CURRENT_STORE_SPREADSHEET = SpreadsheetApp.openById(legacyRecord.sheetId);
+    initializeStoreUserPasswords_(RTG_CURRENT_STORE_SPREADSHEET, legacyRecord.storeCode);
+    return storeDoPost_(e);
+  }
+  var session = findStoreSession_(ss, token);
+  if (!session || !session.sheetId) return respondStoreOutput_({ success: false, valid: false, message: "انتهت الجلسة أو أن الحساب مفتوح على جهاز آخر. سجّل الدخول من جديد." });
+  RTG_CURRENT_STORE_SPREADSHEET = SpreadsheetApp.openById(session.sheetId);
+  initializeStoreUserPasswords_(RTG_CURRENT_STORE_SPREADSHEET, session.storeCode);
+  return storeDoPost_(e);
+}
+
+function verifyStoreEmployee_(record, login, password) {
+  if (!record || !record.sheetId || !password) return null;
+  var storeSs;
+  try { storeSs = SpreadsheetApp.openById(record.sheetId); } catch (e) { return null; }
+  initializeStoreUserPasswords_(storeSs, record.storeCode);
+  var users = storeSs.getSheetByName("Users") || storeSs.getSheetByName("المستخدمين والصلاحيات");
+  if (!users || users.getLastRow() < 2) return null;
+  var data = users.getDataRange().getValues();
+  var normalizedLogin = String(login || "").trim().toLowerCase();
+  var noSpaces = normalizedLogin.replace(/\\s+/g, "");
+  for (var i = 1; i < data.length; i++) {
+    var user = String(data[i][0] || "").trim();
+    var title = String(data[i][1] || "").trim();
+    var storedPassword = String(data[i][2] || "");
+    var normalizedUser = user.toLowerCase();
+    var normalizedTitle = title.toLowerCase();
+    var matchesLogin = !normalizedLogin || normalizedUser === normalizedLogin || normalizedUser.replace(/\\s+/g, "") === noSpaces || normalizedTitle === normalizedLogin || normalizedTitle.indexOf(normalizedLogin) >= 0;
+    if (matchesLogin && verifyPassword_(password, "employee:" + record.storeCode.toUpperCase() + ":" + user.toLowerCase(), storedPassword)) {
+      var status = String(data[i][4] || "نشط");
+      if (status.indexOf("معلق") >= 0) return { suspended: true, message: "تم تعليق حساب هذا الموظف مؤقتاً، يرجى مراجعة إدارة المتجر" };
+      var permissions = [];
+      try { permissions = JSON.parse(String(data[i][3] || "[]")); } catch (ePerm) { permissions = String(data[i][3] || "").split(",").map(function(v) { return v.trim(); }); }
+      return { user: { id: "USR-" + i, username: user, userTitle: title, permissions: permissions.length ? permissions : ["pos"], status: status } };
+    }
+  }
+  return null;
+}
+
+function verifyAdminLogin_(password, callback) {
+  var props = getScriptProperties_();
+  var expected = props.getProperty("ADMIN_PASSWORD_HASH") || "";
+  var matched = Boolean(password && expected && hashPassword_(password, "master-admin") === expected);
+  var token = "";
+  if (matched) {
+    token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, "");
+    CacheService.getScriptCache().put("rtg-admin:" + token, "1", 21600);
+  }
+  return respondOutput({ success: true, matched: matched, adminToken: token, message: expected ? (matched ? "تم التحقق بنجاح" : "كلمة المرور غير صحيحة") : "هيّئ كلمة المرور عبر Script Properties ثم شغّل initializeSecurityProperties" }, callback);
+}
+
+function validateAdminToken_(token) {
+  return Boolean(token && CacheService.getScriptCache().get("rtg-admin:" + String(token)) === "1");
+}
+
+function isMasterAdminAction_(action) {
+  return ["getAllStores", "deleteStore", "addOrUpdateStore", "updateSettings", "saveSettings", "savePlans", "saveSocialLinks", "getDarbSettings", "saveDarbSettings", "resetStorePassword", "terminateStoreSession", "adminLoginAsStore"].indexOf(String(action || "")) >= 0;
+}
+
+function adminDenied_(callback) {
+  return respondOutput({ success: false, authorized: false, message: "يلزم تسجيل دخول الإدارة من جديد" }, callback);
+}
+
+function getCachedMasterValue_(key, loader, ttl) {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  var value = loader();
+  cache.put(key, JSON.stringify(value), ttl || 300);
+  return value;
+}
+
+function getCachedPlans_(ss) {
+  return getCachedMasterValue_("rtg-master-plans-v5", function() { return readPlansSheet(ss); }, 300);
+}
+
+function getCachedSettings_(ss) {
+  return getCachedMasterValue_("rtg-master-settings-v5", function() {
+    var value = readSettingsSheet(ss);
+    delete value.adminPassword;
+    delete value.adminPasswordHash;
+    return value;
+  }, 300);
+}
+
+function getPublicMasterConfig_(ss, callback) {
+  return respondOutput({ success: true, status: "online", settings: getCachedSettings_(ss), plans: getCachedPlans_(ss), socialLinks: readSocialSheet(ss), system: "RTG-SYSTEM Master Server V5.1" }, callback);
+}
+
+function listStoresSafe_(ss, callback) {
+  var sheet = ensureMasterSchema_(ss);
+  var values = sheet.getDataRange().getValues();
+  var stores = [];
+  for (var i = 1; i < values.length; i++) {
+    if (!values[i][0]) continue;
+    stores.push({
+      id: "STORE-" + (i + 1), storeCode: String(values[i][0] || ""), username: String(values[i][1] || ""), password: "",
+      storeName: String(values[i][3] || ""), phone: String(values[i][4] || ""), sheetId: String(values[i][5] || ""), cloudUrl: "",
+      startDate: formatDate(values[i][6]), endDate: formatDate(values[i][7]), plan: String(values[i][8] || "شهري"),
+      status: String(values[i][9] || "نشط"), notes: String(values[i][10] || "")
+    });
+  }
+  return respondOutput({ success: true, stores: stores }, callback);
+}
+
+function saveSecureSettings_(ss, updates, callback) {
+  var safe = {};
+  Object.keys(updates || {}).forEach(function(key) {
+    if (key === "adminPassword" || key === "password") {
+      var nextPassword = String(updates[key] || "").trim();
+      if (nextPassword) getScriptProperties_().setProperty("ADMIN_PASSWORD_HASH", hashPassword_(nextPassword, "master-admin"));
+      return;
+    }
+    if (key !== "settings" && key !== "action" && key !== "adminToken" && key !== "token") safe[key] = updates[key];
+  });
+  if (updates && updates.settings && typeof updates.settings === "object") {
+    Object.keys(updates.settings).forEach(function(key) {
+      if (key === "adminPassword" || key === "password") {
+        var nextPassword = String(updates.settings[key] || "").trim();
+        if (nextPassword) getScriptProperties_().setProperty("ADMIN_PASSWORD_HASH", hashPassword_(nextPassword, "master-admin"));
+      } else if (key !== "adminToken" && key !== "token") safe[key] = updates.settings[key];
+    });
+  }
+  if (Object.keys(safe).length) writeSettingsSheet(ss, safe);
+  CacheService.getScriptCache().remove("rtg-master-settings-v5");
+  var publicSettings = readSettingsSheet(ss);
+  delete publicSettings.adminPassword;
+  return respondOutput({ success: true, message: "تم حفظ الإعدادات بأمان", settings: publicSettings }, callback);
+}
+
+function ensurePrivateSpreadsheet_(spreadsheetId) {
+  if (!spreadsheetId) return;
+  try { DriveApp.getFileById(spreadsheetId).setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); } catch (e) { Logger.log("Private sharing setting failed: " + e); }
+}
+
+function ensureDeliverySheet_(ss) {
+  var sheet = ss.getSheetByName("التوصيل");
+  if (!sheet) sheet = ss.insertSheet("التوصيل");
+  var headers = ["رقم الطلبية", "رقم الفاتورة", "المرجع", "اسم الزبون", "الهاتف", "المدينة", "المنطقة", "العنوان", "باقة الخدمة", "من يدفع التوصيل", "ملاحظات", "الحالة", "الموقع / المنطقة", "آخر تحديث", "لون فرع الوجهة", "معرّف الشحنة", "معرّف باقة الخدمة"];
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  sheet.setTabColor("#c5834e");
+  styleRtgHeader(sheet, headers.length, "#c5834e");
+  sheet.setColumnWidth(1, 150);
+  sheet.setColumnWidth(2, 140);
+  sheet.setColumnWidth(3, 150);
+  sheet.setColumnWidth(4, 170);
+  sheet.setColumnWidth(8, 220);
+  sheet.setColumnWidth(11, 240);
+  sheet.setColumnWidth(13, 180);
+  return sheet;
+}
+
+function createOrUpdateStoreFromTemplate_(ss, payload) {
+  var sheet = ensureMasterSchema_(ss);
+  var code = String(payload.storeCode || "").trim().toUpperCase();
+  var username = String(payload.username || "").trim();
+  if (!code || !username) return respondOutput({ success: false, message: "كود المتجر واسم المستخدم مطلوبان" });
+  var record = getSubscriberByKey_(ss, code);
+  var pass = String(payload.password || "").trim();
+  if (!record && !pass) return respondOutput({ success: false, message: "كلمة مرور المالك مطلوبة عند إنشاء متجر جديد" });
+  var row = record ? record.values.slice(0, 14) : [code, username, "", "", "", "", "", "", "شهري", "نشط", "", "", "", ""];
+  row[0] = code; row[1] = username;
+  row[3] = String(payload.storeName || row[3] || "");
+  row[4] = String(payload.phone || row[4] || "");
+  row[6] = payload.startDate || row[6] || new Date().toISOString().slice(0, 10);
+  row[7] = payload.endDate || row[7] || "";
+  row[8] = payload.plan || row[8] || "شهري";
+  row[9] = payload.status || row[9] || "نشط";
+  row[10] = payload.notes || row[10] || "";
+
+  var sheetId = extractSheetId_(payload.sheetId || row[5]);
+  if (record && !sheetId) return respondOutput({ success: false, message: "المتجر موجود لكن Sheet ID غير محدد. أضف معرّف ملفه الحالي قبل حفظ التعديلات." });
+  if (!sheetId) {
+    var templateId = getStoreTemplateId_();
+    try {
+      var templateFile = DriveApp.getFileById(templateId);
+      ensurePrivateSpreadsheet_(templateId);
+      var masterFile = DriveApp.getFileById(ss.getId());
+      var parents = masterFile.getParents();
+      var newFile = parents.hasNext() ? templateFile.makeCopy(row[3] || ("RTG-" + code), parents.next()) : templateFile.makeCopy(row[3] || ("RTG-" + code));
+      sheetId = newFile.getId();
+      ensurePrivateSpreadsheet_(sheetId);
+      RTG_CURRENT_STORE_SPREADSHEET = SpreadsheetApp.openById(sheetId);
+      setupStoreSheets();
+      RTG_CURRENT_STORE_SPREADSHEET = null;
+    } catch (eCreate) {
+      RTG_CURRENT_STORE_SPREADSHEET = null;
+      return respondOutput({ success: false, message: "تعذر إنشاء ملف المتجر من القالب: " + eCreate });
+    }
+  }
+  row[5] = sheetId;
+  if (pass) row[2] = hashPassword_(pass, "store:" + code);
+  if (!row[2]) return respondOutput({ success: false, message: "كلمة مرور المالك مطلوبة عند إنشاء متجر جديد" });
+
+  if (record) sheet.getRange(record.row, 1, 1, 14).setValues([row]);
+  else sheet.appendRow(row);
+  return respondOutput({ success: true, message: "تم حفظ المشترك وربط ملف متجر خاص", store: { storeCode: code, username: username, storeName: row[3], sheetId: sheetId } });
+}
+
+function setStoreActiveSessionForLogin_(ss, storeCode, role, userTitle, username, requestedToken) {
+  return createStoreSession_(ss, storeCode, role, userTitle, username, requestedToken);
+}
+
+function disableStoreSession_(ss, storeCode) {
+  var record = getSubscriberByKey_(ss, storeCode);
+  if (!record) return false;
+  var previousToken = String(record.values[11] || "");
+  if (previousToken) storeSessionCache_().remove("rtg-store:" + previousToken);
+  ensureMasterSchema_(ss).getRange(record.row, 12, 1, 2).clearContent();
+  return true;
+}
+
+function resetStorePassword_(ss, payload) {
+  var record = getSubscriberByKey_(ss, payload.storeCode || "");
+  var password = String(payload.newPassword || "").trim();
+  if (!record) return respondOutput({ success: false, message: "المتجر غير مسجل" });
+  if (password.length < 5) return respondOutput({ success: false, message: "كلمة المرور يجب أن تكون 5 خانات على الأقل" });
+  ensureMasterSchema_(ss).getRange(record.row, 3).setValue(hashPassword_(password, "store:" + record.storeCode.toUpperCase()));
+  disableStoreSession_(ss, record.storeCode);
+  return respondOutput({ success: true, message: "تم تحديث كلمة المرور وإنهاء الجلسة السابقة" });
+}
+
+function createSupportStoreSession_(ss, storeCode) {
+  var sheet = ensureMasterSchema_(ss);
+  var record = getSubscriberByKey_(ss, storeCode);
+  if (!record) return { success: false, message: "المتجر غير مسجل" };
+  if (!record.sheetId) return { success: false, message: "ملف المتجر غير مربوط بعد. أضف Sheet ID أولاً." };
+  if (String(record.values[9] || "نشط") !== "نشط") return { success: false, message: "المتجر موقوف؛ فعّله قبل فتح جلسة الدعم" };
+
+  var token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, "");
+  var expires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  var previousToken = String(record.values[11] || "");
+  if (previousToken) storeSessionCache_().remove("rtg-store:" + previousToken);
+  sheet.getRange(record.row, 12, 1, 2).setValues([[token, expires]]);
+  storeSessionCache_().put("rtg-store:" + token, JSON.stringify({
+    storeCode: record.storeCode, sheetId: record.sheetId, role: "admin",
+    userTitle: "دعم فني الإدارة المركزية", username: record.username, row: record.row
+  }), 21600);
+  return { success: true, token: token, expiresAt: expires.toISOString(), record: record };
+}
+
+function adminLoginAsStore_(ss, payload) {
+  var session = createSupportStoreSession_(ss, payload.storeCode || "");
+  if (!session.success) return respondOutput({ success: false, message: session.message });
+  return respondOutput({
+    success: true, sessionToken: session.token, sessionExpiresAt: session.expiresAt,
+    store: { storeCode: session.record.storeCode, username: session.record.username,
+      storeName: String(session.record.values[3] || ""), sheetId: session.record.sheetId }
+  });
+}
+
+function darbSettingsStatus_() {
+  var props = getScriptProperties_();
+  var hasApiKey = Boolean(props.getProperty("DARB_API_KEY"));
+  var hasAccountId = Boolean(props.getProperty("DARB_ACCOUNT_ID"));
+  var hasWebhookSecret = Boolean(props.getProperty("DARB_WEBHOOK_SECRET"));
+  return {
+    apiKeyConfigured: hasApiKey,
+    accountId: props.getProperty("DARB_ACCOUNT_ID") || "",
+    webhookSecretConfigured: hasWebhookSecret,
+    webhookStatus: hasWebhookSecret ? "ready" : "not-configured"
+  };
+}
+
+function getDarbSettingsStatus_(callback) {
+  return respondOutput({ success: true, settings: darbSettingsStatus_() }, callback);
+}
+
+function saveDarbSettings_(payload) {
+  var props = getScriptProperties_();
+  var apiKey = String(payload.apiKey || "").trim();
+  var accountId = String(payload.accountId || "").trim();
+  var webhookSecret = String(payload.webhookSecret || "").trim();
+  if (apiKey) props.setProperty("DARB_API_KEY", apiKey);
+  if (accountId) props.setProperty("DARB_ACCOUNT_ID", accountId);
+  if (webhookSecret) props.setProperty("DARB_WEBHOOK_SECRET", webhookSecret);
+  return respondOutput({ success: true, message: "تم حفظ إعدادات درب السبيل في Script Properties", settings: darbSettingsStatus_() });
+}
+`;
+
+const DARB_PHASE4_MASTER_HELPERS = `
+function darbApiRequest_(method, path, body) {
+  var props = getScriptProperties_();
+  var apiKey = String(props.getProperty("DARB_API_KEY") || "").trim();
+  var accountId = String(props.getProperty("DARB_ACCOUNT_ID") || "").trim();
+  if (!apiKey || !accountId) return { success: false, message: "أدخل مفتاح API ومعرّف حساب درب السبيل من إعدادات الإدارة" };
+  var options = {
+    method: String(method || "get").toLowerCase(),
+    muteHttpExceptions: true,
+    headers: {
+      Authorization: "apikey " + apiKey,
+      "X-API-VERSION": "1.0.0",
+      "X-ACCOUNT-ID": accountId,
+      "Content-Type": "application/json"
+    }
+  };
+  if (body !== undefined && body !== null) options.payload = JSON.stringify(body);
+  try {
+    var response = UrlFetchApp.fetch("https://v2.sabil.ly" + path, options);
+    var code = response.getResponseCode();
+    var text = response.getContentText();
+    var parsed = null;
+    try { parsed = JSON.parse(text); } catch (parseErr) {}
+    var messages = parsed && Array.isArray(parsed.messages) ? parsed.messages.map(function(item) {
+      return String((item && item.message) || item || "");
+    }).filter(function(item) { return item; }) : [];
+    if (code < 200 || code >= 300 || !parsed || parsed.status !== true) {
+      return { success: false, message: messages.join("، ") || "رفض درب السبيل الطلب (HTTP " + code + ")", httpCode: code, body: parsed || text };
+    }
+    return { success: true, data: parsed.data, body: parsed, httpCode: code };
+  } catch (err) {
+    return { success: false, message: "تعذر الاتصال بدرب السبيل: " + String(err) };
+  }
+}
+
+function darbServicePackages_() {
+  var cache = CacheService.getScriptCache();
+  var cached = cache.get("rtg-darb-service-rates-v1");
+  if (cached) {
+    try { return { success: true, services: JSON.parse(cached) }; } catch (eCache) {}
+  }
+  var result = darbApiRequest_("get", "/api/local/service/rates/public");
+  if (!result.success) return result;
+  var data = result.data || {};
+  var services = Array.isArray(data.results) ? data.results : (Array.isArray(data) ? data : []);
+  services = services.filter(function(item) { return item && item.isDisabled !== true; });
+  cache.put("rtg-darb-service-rates-v1", JSON.stringify(services), 21600);
+  return { success: true, services: services };
+}
+
+function authorizeDarbStore_(ss, payload) {
+  var token = String((payload || {}).token || (payload || {}).sessionToken || "").trim();
+  var session = findStoreSession_(ss, token);
+  if (!session || !session.sheetId) return { success: false, message: "انتهت جلسة المتجر؛ سجّل الدخول من جديد" };
+  try {
+    var storeSs = SpreadsheetApp.openById(session.sheetId);
+    return { success: true, session: session, storeSpreadsheet: storeSs };
+  } catch (err) {
+    return { success: false, message: "تعذر فتح ملف المتجر المرتبط بالحساب" };
+  }
+}
+
+function getDarbRates_(ss, params) {
+  var authorized = authorizeDarbStore_(ss, params);
+  if (!authorized.success) return respondOutput({ success: false, message: authorized.message });
+  var result = darbServicePackages_();
+  if (!result.success) return respondOutput({ success: false, message: result.message });
+  return respondOutput({ success: true, services: result.services });
+}
+
+function ensureDeliveryDataSheet_(ss) {
+  return ensureDeliverySheet_(ss);
+}
+
+function readDarbDeliveries_(ss) {
+  var sheet = ensureDeliveryDataSheet_(ss);
+  var rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 17).getValues() : [];
+  var records = [];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!row[15] && !row[0] && !row[1]) continue;
+    records.push({
+      id: String(row[0] || row[2] || ""), invoiceId: String(row[1] || ""), reference: String(row[2] || row[0] || ""),
+      recipientName: String(row[3] || ""), phone: String(row[4] || ""), city: String(row[5] || ""),
+      area: String(row[6] || ""), address: String(row[7] || ""), serviceTitle: String(row[8] || ""),
+      paymentBy: String(row[9] || "receiver"), notes: String(row[10] || ""), status: String(row[11] || "في الانتظار"),
+      location: String(row[12] || ""), updatedAt: String(row[13] || ""), destinationColor: String(row[14] || ""),
+      shipmentId: String(row[15] || ""), serviceId: String(row[16] || "")
+    });
+  }
+  return records.reverse();
+}
+
+function getDarbShipments_(ss, params) {
+  var authorized = authorizeDarbStore_(ss, params);
+  if (!authorized.success) return respondOutput({ success: false, message: authorized.message });
+  RTG_CURRENT_STORE_SPREADSHEET = authorized.storeSpreadsheet;
+  try { return respondOutput({ success: true, deliveries: readDarbDeliveries_(authorized.storeSpreadsheet) }); }
+  finally { RTG_CURRENT_STORE_SPREADSHEET = null; }
+}
+
+function normalizeDarbPhone_(value) {
+  var phone = String(value || "").replace(/[٠-٩]/g, function(digit) { return "٠١٢٣٤٥٦٧٨٩".indexOf(digit); }).replace(/[۰-۹]/g, function(digit) { return "۰۱۲۳۴۵۶۷۸۹".indexOf(digit); }).replace(/[^0-9]/g, "");
+  if (phone.indexOf("00218") === 0) phone = phone.substring(2);
+  if (phone.indexOf("218") === 0) phone = phone.substring(3);
+  else if (phone.charAt(0) === "0") phone = phone.substring(1);
+  if (!/^9[0-9]{8}$/.test(phone)) return "";
+  return "+218" + phone;
+}
+
+function mapDarbStatus_(value) {
+  var raw = String(value || "").trim();
+  var s = raw.toLowerCase();
+  if (s.indexOf("deliver") >= 0 || s.indexOf("complete") >= 0 || s.indexOf("تم التوصيل") >= 0) return "تم التوصيل";
+  if (s.indexOf("return") >= 0 || s.indexOf("راجع") >= 0 || s.indexOf("مرتجع") >= 0) return "راجع";
+  if (s.indexOf("transit") >= 0 || s.indexOf("shipping") >= 0 || s.indexOf("picked") >= 0 || s.indexOf("road") >= 0 || s.indexOf("في الطريق") >= 0) return "في الطريق";
+  if (s.indexOf("pending") >= 0 || s.indexOf("booked") >= 0 || s.indexOf("created") >= 0 || s.indexOf("في الانتظار") >= 0) return "في الانتظار";
+  return raw || "في الانتظار";
+}
+
+function upsertDarbDelivery_(ss, record) {
+  var sheet = ensureDeliveryDataSheet_(ss);
+  var last = sheet.getLastRow();
+  var found = 0;
+  if (last > 1) {
+    var rows = sheet.getRange(2, 1, last - 1, 17).getValues();
+    for (var i = 0; i < rows.length; i++) {
+      var sameShipment = record.shipmentId && String(rows[i][15] || "") === String(record.shipmentId);
+      var sameInvoice = record.invoiceId && String(rows[i][1] || "") === String(record.invoiceId);
+      if (sameShipment || sameInvoice) { found = i + 2; break; }
+    }
+  }
+  var values = [
+    record.reference || record.shipmentId, record.invoiceId || "", record.reference || "", record.recipientName || "",
+    record.phone || "", record.city || "", record.area || "", record.address || "", record.serviceTitle || "",
+    record.paymentBy || "receiver", record.notes || "", record.status || "في الانتظار", record.location || "",
+    record.updatedAt || new Date().toISOString(), record.destinationColor || "", record.shipmentId || "", record.serviceId || ""
+  ];
+  if (found) sheet.getRange(found, 1, 1, values.length).setValues([values]); else sheet.appendRow(values);
+  SpreadsheetApp.flush();
+  return values;
+}
+
+function darbDataObject_(value) {
+  if (value && Array.isArray(value.results) && value.results.length) return value.results[0];
+  if (value && value.data && typeof value.data === "object") return darbDataObject_(value.data);
+  return value || {};
+}
+
+function createDarbShipment_(ss, payload) {
+  var authorized = authorizeDarbStore_(ss, payload);
+  if (!authorized.success) return respondOutput({ success: false, message: authorized.message });
+  var input = payload.shipment || {};
+  var required = [input.recipientName, input.phone, input.city, input.area, input.address, input.serviceId];
+  if (required.some(function(value) { return !String(value || "").trim(); })) return respondOutput({ success: false, message: "بيانات المستلم والعنوان وباقة الخدمة مطلوبة" });
+  var products = Array.isArray(input.products) ? input.products : [];
+  if (!products.length) return respondOutput({ success: false, message: "أضف منتجاً واحداً على الأقل للطلبية" });
+  var invoiceId = String(input.invoiceId || "").trim();
+  RTG_CURRENT_STORE_SPREADSHEET = authorized.storeSpreadsheet;
+  try {
+    var existing = readDarbDeliveries_(authorized.storeSpreadsheet);
+    if (invoiceId) {
+      for (var prior = 0; prior < existing.length; prior++) {
+        if (existing[prior].invoiceId === invoiceId) return respondOutput({ success: true, message: "الطلبية موجودة مسبقاً", shipment: existing[prior] });
+      }
+    }
+    var packages = darbServicePackages_();
+    if (!packages.success) return respondOutput({ success: false, message: packages.message });
+    var service = null;
+    for (var si = 0; si < packages.services.length; si++) if (String(packages.services[si]._id || "") === String(input.serviceId)) service = packages.services[si];
+    if (!service) return respondOutput({ success: false, message: "باقة الخدمة غير متاحة حالياً؛ حدّث القائمة واختر باقة فعّالة" });
+    var phone = normalizeDarbPhone_(input.phone);
+    if (!phone) return respondOutput({ success: false, message: "رقم الهاتف يجب أن يكون ليبياً ويحتوي تسعة أرقام بعد رمز +218" });
+    var contact = darbApiRequest_("post", "/api/contacts", { name: String(input.recipientName || "Unknown"), phone: phone });
+    if (!contact.success) return respondOutput({ success: false, message: contact.message });
+    var contactData = darbDataObject_(contact.data);
+    var contactId = String(contactData._id || "");
+    if (!contactId) return respondOutput({ success: false, message: "درب السبيل لم يُرجع معرّف جهة الاتصال" });
+    var paymentBy = String(input.paymentBy || "receiver");
+    if (["receiver", "sender", "sales"].indexOf(paymentBy) < 0) paymentBy = "receiver";
+    var orderPayload = {
+      service: String(input.serviceId), contacts: [contactId], paymentBy: paymentBy,
+      to: { countryCode: "LBY", city: String(input.city), area: String(input.area), address: String(input.address) },
+      products: products.map(function(item) { return { title: String(item.title || "منتج"), quantity: Math.max(1, Number(item.quantity) || 1), amount: Math.max(0, Number(item.amount) || 0), currency: "LYD", isChargeable: true }; }),
+      notes: String(input.notes || "")
+    };
+    var attributes = service.attributes || [];
+    var hasDeposit = Array.isArray(attributes) ? attributes.indexOf("deposit") >= 0 : String(attributes).toLowerCase().indexOf("deposit") >= 0;
+    if (hasDeposit) { orderPayload.isPickup = true; orderPayload.allowCardPayment = false; }
+    var created = darbApiRequest_("post", "/api/local/shipments", orderPayload);
+    if (!created.success) return respondOutput({ success: false, message: created.message });
+    var shipmentData = darbDataObject_(created.data);
+    var shipmentId = String(shipmentData._id || "");
+    var reference = String(shipmentData.reference || "");
+    if (!shipmentId || !reference) return respondOutput({ success: false, message: "درب السبيل لم يُرجع معرّف الشحنة والمرجع المؤقت" });
+    var record = {
+      id: reference, invoiceId: invoiceId, reference: reference, shipmentId: shipmentId,
+      recipientName: String(input.recipientName), phone: phone, city: String(input.city), area: String(input.area), address: String(input.address),
+      serviceId: String(input.serviceId), serviceTitle: String(input.serviceTitle || service.title || ""), paymentBy: paymentBy,
+      notes: String(input.notes || ""), status: mapDarbStatus_(shipmentData.status || "Pending"),
+      location: String(shipmentData.location || ""), destinationColor: String(shipmentData.toBranchColor || ""),
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    };
+    upsertDarbDelivery_(authorized.storeSpreadsheet, record);
+    return respondOutput({ success: true, message: "تم إنشاء الشحنة وحفظها في سجل التوصيل", shipment: record });
+  } finally { RTG_CURRENT_STORE_SPREADSHEET = null; }
+}
+
+function findDarbDeliveryByShipment_(ss, shipmentId, reference) {
+  var records = readDarbDeliveries_(ss);
+  for (var i = 0; i < records.length; i++) {
+    if ((shipmentId && records[i].shipmentId === String(shipmentId)) || (reference && records[i].reference === String(reference))) return records[i];
+  }
+  return null;
+}
+
+function linkDarbReference_(ss, payload) {
+  var authorized = authorizeDarbStore_(ss, payload);
+  if (!authorized.success) return respondOutput({ success: false, message: authorized.message });
+  var shipmentId = String(payload.shipmentId || "").trim();
+  var reference = String(payload.reference || "").trim();
+  if (!shipmentId || !reference) return respondOutput({ success: false, message: "معرّف الشحنة ورقم ملصق QR مطلوبان" });
+  RTG_CURRENT_STORE_SPREADSHEET = authorized.storeSpreadsheet;
+  try {
+    var record = findDarbDeliveryByShipment_(authorized.storeSpreadsheet, shipmentId, "");
+    if (!record) return respondOutput({ success: false, message: "لم يتم العثور على الشحنة في سجل المتجر" });
+    if (record.status !== "في الانتظار" || record.reference.indexOf("SH") !== 0) return respondOutput({ success: false, message: "يمكن ربط الملصق فقط والشحنة ما زالت في الانتظار" });
+    var result = darbApiRequest_("patch", "/api/local/shipments/reference/" + encodeURIComponent(shipmentId), { reference: reference });
+    if (!result.success) return respondOutput({ success: false, message: result.message });
+    record.id = reference; record.reference = reference; record.updatedAt = new Date().toISOString();
+    upsertDarbDelivery_(authorized.storeSpreadsheet, record);
+    return respondOutput({ success: true, message: "تم ربط الملصق بالطلبية", shipment: record });
+  } finally { RTG_CURRENT_STORE_SPREADSHEET = null; }
+}
+
+function darbLocation_(data) {
+  var location = data && (data.currentLocation || data.location || data.lastLocation || data.branchName || "");
+  if (location && typeof location === "object") location = [location.city, location.area, location.name].filter(Boolean).join(" / ");
+  if (!location && data && data.to) location = [data.to.city, data.to.area].filter(Boolean).join(" / ");
+  return String(location || "");
+}
+
+function updateDarbInvoiceStatus_(ss, invoiceId, status) {
+  if (!invoiceId) return;
+  var invoices = ss.getSheetByName("الفواتير");
+  if (!invoices || invoices.getLastRow() < 2) return;
+  var values = invoices.getRange(2, 1, invoices.getLastRow() - 1, 9).getValues();
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][0] || "") === String(invoiceId)) { invoices.getRange(i + 2, 9).setValue(status); break; }
+  }
+}
+
+function trackDarbShipment_(ss, payload) {
+  var authorized = authorizeDarbStore_(ss, payload);
+  if (!authorized.success) return respondOutput({ success: false, message: authorized.message });
+  var reference = String(payload.reference || "").trim();
+  if (!reference) return respondOutput({ success: false, message: "اكتب مرجع الشحنة أو امسح ملصق QR" });
+  var detail = darbApiRequest_("get", "/api/local/shipments/?reference=" + encodeURIComponent(reference));
+  if (!detail.success) return respondOutput({ success: false, message: detail.message });
+  var timelineResult = darbApiRequest_("get", "/api/local/shipments/timeline/" + encodeURIComponent(reference));
+  if (!timelineResult.success) return respondOutput({ success: false, message: timelineResult.message });
+  var shipmentData = darbDataObject_(detail.data);
+  var timeline = timelineResult.data;
+  if (timeline && Array.isArray(timeline.results)) timeline = timeline.results;
+  if (!Array.isArray(timeline)) timeline = timeline && Array.isArray(timeline.items) ? timeline.items : [];
+  RTG_CURRENT_STORE_SPREADSHEET = authorized.storeSpreadsheet;
+  try {
+    var record = findDarbDeliveryByShipment_(authorized.storeSpreadsheet, String(shipmentData._id || ""), reference);
+    if (record) {
+      record.status = mapDarbStatus_(shipmentData.status || record.status);
+      record.location = darbLocation_(shipmentData) || record.location;
+      record.updatedAt = new Date().toISOString();
+      upsertDarbDelivery_(authorized.storeSpreadsheet, record);
+      updateDarbInvoiceStatus_(authorized.storeSpreadsheet, record.invoiceId, record.status);
+    }
+    return respondOutput({ success: true, shipment: record || null, timeline: timeline });
+  } finally { RTG_CURRENT_STORE_SPREADSHEET = null; }
+}
+
+function handleDarbWebhook_(masterSs, event, payload) {
+  var expected = String(getScriptProperties_().getProperty("DARB_WEBHOOK_SECRET") || "");
+  var provided = String((payload && (payload.webhookSecret || payload.secret || payload.token)) || (event && event.parameter && event.parameter.secret) || "");
+  if (!expected) return respondOutput({ success: false, message: "لم يتم إعداد سر Webhook في Script Properties" });
+  if (!provided || provided !== expected) return respondOutput({ success: false, message: "طلب Webhook غير مصادق" });
+  var data = payload && (payload.data || payload.shipment || payload.payload) || payload || {};
+  var reference = String(data.reference || (data.shipment && data.shipment.reference) || "");
+  var shipmentId = String(data._id || data.shipmentId || data.id || (data.shipment && data.shipment._id) || "");
+  var status = mapDarbStatus_(data.status || data.state || (data.shipment && data.shipment.status) || "");
+  var location = darbLocation_(data);
+  var master = ensureMasterSchema_(masterSs);
+  var subscribers = master.getLastRow() > 1 ? master.getRange(2, 1, master.getLastRow() - 1, 6).getValues() : [];
+  for (var i = 0; i < subscribers.length; i++) {
+    var sheetId = String(subscribers[i][5] || "");
+    if (!sheetId) continue;
+    try {
+      var storeSs = SpreadsheetApp.openById(sheetId);
+      var sheet = ensureDeliveryDataSheet_(storeSs);
+      var rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 17).getValues() : [];
+      for (var r = 0; r < rows.length; r++) {
+        var matches = (shipmentId && String(rows[r][15] || "") === shipmentId) || (reference && String(rows[r][2] || "") === reference);
+        if (!matches) continue;
+        sheet.getRange(r + 2, 12).setValue(status);
+        if (location) sheet.getRange(r + 2, 13).setValue(location);
+        sheet.getRange(r + 2, 14).setValue(new Date().toISOString());
+        updateDarbInvoiceStatus_(storeSs, String(rows[r][1] || ""), status);
+        SpreadsheetApp.flush();
+        return respondOutput({ success: true, message: "تم تحديث حالة التوصيل من Webhook", reference: String(rows[r][2] || reference), status: status });
+      }
+    } catch (err) { Logger.log("Darb webhook store scan failed: " + String(err)); }
+  }
+  return respondOutput({ success: false, message: "لم يتم العثور على الطلبية المرتبطة ببيانات Webhook" });
+}
+`;
+
+function replaceTemplateOnce(source: string, needle: string, replacement: string, label: string): string {
+  if (!source.includes(needle)) throw new Error(`Could not build Master Server V5: missing ${label}`);
+  return source.replace(needle, replacement);
+}
+
+function buildMasterServerV5(): string {
+  let master = MASTER_SUBSCRIPTIONS_SCRIPT_CODE
+    .replace(/V4\.6/g, "V5.1")
+    .replace(/RTG-SYSTEM Central Cloud v4/g, "RTG-SYSTEM Master Server V5.1")
+    .replace('"رابط الخادم الخاص",', '"Sheet ID",')
+    .replace('"كلمة المرور",', '"password_hash",')
+    .replace('password: data[i][2] ? data[i][2].toString().trim() : "",', 'password: "",')
+    .replace('password: storeData[j][2] ? storeData[j][2].toString() : "",', 'password: "",')
+    .replace('["adminPassword", "", "كلمة سر الماستر أدمن المركزية", now],\n', "");
+
+  const getEntryNeedle = `var ss = SpreadsheetApp.getActiveSpreadsheet();\n\n    // 1. فحص ترخيص المتجر والدخول المزدوج (المالك والموظفين Two-Tier Auth)`;
+  const getEntryReplacement = `var ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureSecurityProperties_(ss);
+    ensureMasterSchema_(ss);
+    if (action === "getDarbRates") return getDarbRates_(ss, params);
+    if (action === "getDarbShipments") return getDarbShipments_(ss, params);
+    if (isStoreEngineAction_(action)) return dispatchStoreGet_(e, params);
+    if (action === "verifyAdminPassword" || action === "checkAdminPassword") return verifyAdminLogin_((params.password || params.adminPassword || "").toString().trim(), callback);
+    if (isMasterAdminAction_(action) && !validateAdminToken_(params.adminToken || params.token)) return adminDenied_(callback);
+    if (action === "getAllStores") return listStoresSafe_(ss, callback);
+    if (action === "getMasterConfig" || action === "getSettings") return getPublicMasterConfig_(ss, callback);
+    if (action === "getPlans") return respondOutput({ success: true, plans: getCachedPlans_(ss) }, callback);
+    if (action === "getDarbSettings") return getDarbSettingsStatus_(callback);
+    if (action === "updateSettings" || action === "saveSettings") return saveSecureSettings_(ss, params, callback);
+
+    // 1. فحص ترخيص المتجر والدخول المزدوج (المالك والموظفين Two-Tier Auth)`;
+  master = replaceTemplateOnce(master, getEntryNeedle, getEntryReplacement, "Master GET router");
+
+  const postEntryNeedle = `var ss = SpreadsheetApp.getActiveSpreadsheet();\n\n    // 1. إضافة أو تعديل مشترك`;
+  const postEntryReplacement = `var ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureSecurityProperties_(ss);
+    ensureMasterSchema_(ss);
+    if (action === "darbWebhook") return handleDarbWebhook_(ss, e, payload);
+    if (action === "createDarbShipment") return createDarbShipment_(ss, payload);
+    if (action === "linkDarbReference") return linkDarbReference_(ss, payload);
+    if (action === "trackDarbShipment") return trackDarbShipment_(ss, payload);
+    if (isStoreEngineAction_(action)) return dispatchStorePost_(e, payload);
+    if (action === "verifyAdminPassword" || action === "checkAdminPassword") return verifyAdminLogin_((payload.password || payload.adminPassword || "").toString().trim());
+    if (isMasterAdminAction_(action) && !validateAdminToken_(payload.adminToken || payload.token)) return adminDenied_();
+    if (action === "addOrUpdateStore") return createOrUpdateStoreFromTemplate_(ss, payload);
+    if (action === "saveSettings" || action === "updateSettings") return saveSecureSettings_(ss, payload);
+    if (action === "saveDarbSettings") return saveDarbSettings_(payload);
+    if (action === "resetStorePassword") return resetStorePassword_(ss, payload);
+    if (action === "terminateStoreSession") {
+      var terminated = disableStoreSession_(ss, payload.storeCode || "");
+      return respondOutput({ success: terminated, message: terminated ? "تم إنهاء جلسة المتجر" : "المتجر غير مسجل" });
+    }
+    if (action === "adminLoginAsStore") return adminLoginAsStore_(ss, payload);
+    if (action === "savePlans") {
+      writePlansSheet(ss, Array.isArray(payload.plans) ? payload.plans : []);
+      CacheService.getScriptCache().remove("rtg-master-plans-v5");
+      return respondOutput({ success: true, message: "تم حفظ الباقات" });
+    }
+
+    // 1. إضافة أو تعديل مشترك`;
+  master = replaceTemplateOnce(master, postEntryNeedle, postEntryReplacement, "Master POST router");
+
+  const setupNeedle = `function setupMasterSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();`;
+  const setupReplacement = `function setupMasterSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensurePrivateSpreadsheet_(ss.getId());
+  ensureSecurityProperties_(ss);`;
+  master = replaceTemplateOnce(master, setupNeedle, setupReplacement, "private master setup");
+
+  const ownerNeedle = `if (password && foundStore.password && foundStore.password === password) {`;
+  const ownerReplacement = `if (password && verifyPassword_(password, "store:" + foundStore.storeCode.toUpperCase(), foundStore.password)) {
+        var ownerSession = setStoreActiveSessionForLogin_(ss, foundStore.storeCode, "admin", "المالك / المدير العام", foundStore.username, params.token || params.sessionToken || "");
+        if (!ownerSession.success) return respondOutput({ valid: false, message: ownerSession.message }, callback);
+        return respondOutput({
+          valid: true, role: "admin", isOwner: true, userTitle: "المالك / المدير العام",
+          permissions: ["pos", "orders", "inventory", "dashboard", "debts"], storeCode: foundStore.storeCode,
+          storeName: foundStore.storeName, username: foundStore.username, cloudUrl: "", scriptUrl: "",
+          endDate: foundStore.endDate, daysRemaining: daysRemaining, plan: foundStore.plan,
+          sessionToken: ownerSession.token, sessionExpiresAt: ownerSession.expiresAt,
+          message: "تم التحقق من حساب المالك بنجاح"
+        }, callback);
+      }
+
+      var employeeAuth = verifyStoreEmployee_(foundStore, username || foundStore.username, password);
+      if (employeeAuth && employeeAuth.suspended) return respondOutput({ valid: false, message: employeeAuth.message }, callback);
+      if (employeeAuth && employeeAuth.user) {
+        var employeeSessionToken = setStoreActiveSessionForLogin_(ss, foundStore.storeCode, "employee", employeeAuth.user.userTitle, employeeAuth.user.username, params.token || params.sessionToken || "");
+        if (!employeeSessionToken.success) return respondOutput({ valid: false, message: employeeSessionToken.message }, callback);
+        return respondOutput({ valid: true, role: "employee", isOwner: false, user: employeeAuth.user,
+          userTitle: employeeAuth.user.userTitle, permissions: employeeAuth.user.permissions,
+          storeCode: foundStore.storeCode, storeName: foundStore.storeName, username: foundStore.username,
+          cloudUrl: "", scriptUrl: "", endDate: foundStore.endDate, daysRemaining: daysRemaining, plan: foundStore.plan,
+          sessionToken: employeeSessionToken.token, sessionExpiresAt: employeeSessionToken.expiresAt,
+          message: "تم التحقق من حساب الموظف بنجاح" }, callback);
+      }
+
+      // Legacy plain-text comparison is disabled after V5 schema migration.`;
+  master = replaceTemplateOnce(master, ownerNeedle, ownerReplacement, "secure owner login");
+
+  const legacyOwnerStart = master.indexOf("      // Legacy plain-text comparison is disabled after V5 schema migration.");
+  const legacyOwnerEnd = master.indexOf("      return respondOutput({\n        valid: false,\n        storeFound: true,", legacyOwnerStart);
+  if (legacyOwnerStart < 0 || legacyOwnerEnd < 0) throw new Error("Could not build Master Server V5: missing legacy login block");
+  master = master.slice(0, legacyOwnerStart) + "      // Invalid credentials do not expose a store endpoint.\n" + master.slice(legacyOwnerEnd);
+
+  const storeCodeLine = `cloudUrl: data[i][5] ? data[i][5].toString().trim() : "",`;
+  master = replaceTemplateOnce(master, storeCodeLine, `sheetId: data[i][5] ? data[i][5].toString().trim() : "",\n            cloudUrl: "",`, "Sheet ID lookup");
+
+  const storeCode = STORE_ENGINE_SCRIPT_CODE
+    .replace("function onOpen()", "function onOpenStoreEngine_()")
+    .replace("function doGet(e)", "function storeDoGet_(e)")
+    .replace("function doPost(e)", "function storeDoPost_(e)")
+    .replace(/\brespondOutput\(/g, "respondStoreOutput_(")
+    .replace(/SpreadsheetApp\.getActiveSpreadsheet\(\)/g, "getStoreSpreadsheet_()")
+    .replace(/password:\s*\([^\n]*\)\.toString\(\)\.trim\(\),/g, 'password: "",')
+    .replace(/V3\.6/g, "V5.1")
+    .replace("ensureExpensesClosingSheet_(ss);\n\n  // حذف الورقة الفارغة الافتراضية", "ensureExpensesClosingSheet_(ss);\n  ensureDeliverySheet_(ss);\n\n  // حذف الورقة الفارغة الافتراضية")
+    .replace(/الأوراق الخمس/g, "الأوراق الست");
+
+  return `${master}\n\n${storeCode}\n\n${MASTER_SERVER_V5_HELPERS}\n\n${DARB_PHASE4_MASTER_HELPERS}`;
+}
+
 export const STORE_ENGINE_SCRIPT_CODE = `/**
  * ====================================================================
- * منظومة RTG-SESTEM — كود محرك المتجر الخاص (النسخة المتطورة V3.6)
+ * منظومة RTG-SYSTEM — كود محرك المتجر الخاص (النسخة المتطورة V3.6)
  * ====================================================================
  * الأوراق الخمس: [المنتجات] - [الفواتير] - [الديون] - [Users] - [المصروفات والإغلاق اليومي]
  * الهوية والألوان: متوافقة 100% مع ألوان وهوية منظومة RTG الرسمية (#c5834e)
@@ -1019,7 +1985,8 @@ function onOpen() {
   try {
     var ui = SpreadsheetApp.getUi();
     ui.createMenu('⚙️ منظومة RTG')
-      .addItem('🚀 تهيئة صفحات وألوان متجر RTG (نقرة واحدة)', 'setupStoreSheets')
+      .addItem('🔄 تحديث جميع صفحات المتجر (نقرة واحدة)', 'setupStoreSheets')
+      .addItem('🚀 تهيئة صفحات وألوان متجر RTG', 'setupStoreSheets')
       .addSeparator()
       .addItem('🎨 تطبيق ثيم وألوان RTG البرونزية', 'setupStoreSheets')
       .addItem('📊 فحص جاهزية أوراق العمل والبيانات', 'checkStoreStatus')
@@ -1092,7 +2059,16 @@ function doGet(e) {
               cBackup: ordData[o][11] ? ordData[o][11].toString() : "",
               cArea: ordData[o][12] ? ordData[o][12].toString() : "",
               cashierName: ordData[o][13] ? ordData[o][13].toString() : "",
-              transactionId: ordData[o][14] ? ordData[o][14].toString() : ""
+              transactionId: ordData[o][14] ? ordData[o][14].toString() : "",
+              deliveryType: ordData[o][15] ? ordData[o][15].toString() : "",
+              deliveryDetails: String(ordData[o][15] || "") === "توصيل" ? {
+                recipientName: String(ordData[o][16] || ordData[o][9] || ""),
+                phone: String(ordData[o][17] || ordData[o][10] || ""),
+                city: String(ordData[o][18] || ""), area: String(ordData[o][19] || ""),
+                address: String(ordData[o][20] || ordData[o][12] || ""),
+                serviceId: String(ordData[o][21] || ""), serviceTitle: String(ordData[o][22] || ""),
+                paymentBy: String(ordData[o][23] || "receiver"), notes: String(ordData[o][24] || "")
+              } : undefined
             };
             if (!isEmployeeCaller || isRecordForEmployee_(orderObj.cashierName, reqUserTitle, reqUsername)) {
               orders.push(orderObj);
@@ -1172,11 +2148,30 @@ function doGet(e) {
         });
       }
 
+      var deliveryRows = readDarbDeliveries_(ss);
+      for (var deliveryIndex = 0; deliveryIndex < deliveryRows.length; deliveryIndex++) {
+        var deliveryRecord = deliveryRows[deliveryIndex];
+        if (!deliveryRecord.invoiceId) continue;
+        for (var orderIndex = 0; orderIndex < orders.length; orderIndex++) {
+          if (String(orders[orderIndex].id) !== String(deliveryRecord.invoiceId)) continue;
+          orders[orderIndex].deliveryType = "توصيل";
+          orders[orderIndex].status = deliveryRecord.status || orders[orderIndex].status;
+          orders[orderIndex].deliveryDetails = {
+            recipientName: deliveryRecord.recipientName, phone: deliveryRecord.phone,
+            city: deliveryRecord.city, area: deliveryRecord.area, address: deliveryRecord.address,
+            serviceId: deliveryRecord.serviceId, serviceTitle: deliveryRecord.serviceTitle,
+            paymentBy: deliveryRecord.paymentBy, notes: deliveryRecord.notes
+          };
+          break;
+        }
+      }
+
       var result = {
         success: true,
         engineVersion: "V3.6",
         products: products,
         orders: orders,
+        deliveries: deliveryRows,
         debts: debts,
         users: users,
         expenses: finalExpenses,
@@ -1555,6 +2550,22 @@ function doPost(e) {
         payload.cashierName || "",
         newTxnId
       ];
+
+      var deliveryDetails = payload.deliveryDetails || {};
+      row.push(
+        String(payload.deliveryType || ""),
+        String(deliveryDetails.recipientName || payload.customerName || payload.cName || ""),
+        String(deliveryDetails.phone || payload.customerPhone || payload.cPhone || ""),
+        String(deliveryDetails.city || ""),
+        String(deliveryDetails.area || ""),
+        String(deliveryDetails.address || payload.customerArea || payload.cArea || ""),
+        String(deliveryDetails.serviceId || ""),
+        String(deliveryDetails.serviceTitle || ""),
+        String(deliveryDetails.paymentBy || "receiver"),
+        String(deliveryDetails.notes || "")
+      );
+      var deliveryHeaders = ["نوع البيع", "مستلم التوصيل", "هاتف التوصيل", "مدينة التوصيل", "منطقة التوصيل", "عنوان التوصيل", "معرّف باقة الخدمة", "باقة الخدمة", "من يدفع التوصيل", "ملاحظات التوصيل"];
+      ordSheet.getRange(1, 16, 1, deliveryHeaders.length).setValues([deliveryHeaders]);
 
       ordSheet.appendRow(row);
       SpreadsheetApp.flush();
@@ -2293,21 +3304,6 @@ function setupStoreSheets() {
   usersSheet.setColumnWidth(6, 160);
   usersSheet.setColumnWidth(7, 160);
 
-  // إضافة سطر توضيحي افتراضي للموظفين إن كانت الورقة جديدة
-  if (usersSheet.getLastRow() <= 1) {
-    usersSheet.appendRow([
-      "store_user",
-      "كاشير ومسؤول مبيعات",
-      "123456",
-      '["pos","orders"]',
-      "نشط",
-      new Date().toLocaleDateString("ar-LY"),
-      ""
-    ]);
-    var sampleRange = usersSheet.getRange(2, 1, 1, 7);
-    sampleRange.setHorizontalAlignment("center").setVerticalAlignment("middle");
-  }
-
   // 5. ورقة [المصروفات والإغلاق اليومي] الموحدة — ثيم برونزي كحلي #8c491e
   ensureExpensesClosingSheet_(ss);
 
@@ -2822,7 +3818,7 @@ function checkStoreStatus() {
  */
 function showAboutRtg() {
   var infoLines = [
-    "✨ منظومة RTG-SESTEM المتطورة ✨",
+    "✨ منظومة RTG-SYSTEM المتطورة ✨",
     "",
     "محرك المتجر السحابي V3.6 (Google Sheets Cloud Engine)",
     "إدارة المبيعات، المخزون، الفواتير، الديون، المصروفات والإغلاق اليومي المستقل، وعزل الصلاحيات (RBAC)",
@@ -2838,3 +3834,5 @@ function showAboutRtg() {
   }
 }
 `;
+
+export const MASTER_SERVER_V5_SCRIPT_CODE = buildMasterServerV5();
