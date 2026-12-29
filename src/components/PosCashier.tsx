@@ -1,12 +1,15 @@
-import React, { useState, useMemo, useRef } from "react";
-import { ProductsMap, CartItem, Order, UserSession } from "../types";
+import React, { useState, useMemo, useRef, useEffect } from "react";
+import { ProductsMap, CartItem, Order, UserSession, DarbPaymentBy, DarbServicePackage } from "../types";
 import { soundFx } from "../services/soundEffects";
 import { motion, AnimatePresence } from "motion/react";
 import { ShareModal } from "./ShareModal";
 import { generateOrderShareText, isTodayOrder, isOrderBelongsToUser } from "../services/shareHelper";
 import { generateTransactionId } from "../services/syncQueueService";
+import { PAYMENT_METHODS } from "../data/paymentMethods";
+import { cloudGetDarbServices } from "../services/cloudService";
 
 interface PosCashierProps {
+  apiUrl: string;
   products: ProductsMap;
   onOrderCreated: (order: Order, updatedProducts: ProductsMap) => Promise<void> | void;
   showToast: (msg: string, type?: "success" | "error" | "info") => void;
@@ -21,6 +24,7 @@ interface PosCashierProps {
 }
 
 export const PosCashier: React.FC<PosCashierProps> = ({
+  apiUrl,
   products,
   onOrderCreated,
   showToast,
@@ -40,6 +44,15 @@ export const PosCashier: React.FC<PosCashierProps> = ({
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerBackupPhone, setCustomerBackupPhone] = useState("");
   const [customerArea, setCustomerArea] = useState("");
+  const [deliveryCity, setDeliveryCity] = useState("");
+  const [deliveryArea, setDeliveryArea] = useState("");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [deliveryNotes, setDeliveryNotes] = useState("");
+  const [deliveryPaymentBy, setDeliveryPaymentBy] = useState<DarbPaymentBy>("receiver");
+  const [darbServices, setDarbServices] = useState<DarbServicePackage[]>([]);
+  const [selectedDarbServiceId, setSelectedDarbServiceId] = useState("");
+  const [isLoadingDarbServices, setIsLoadingDarbServices] = useState(false);
+  const [darbServicesMessage, setDarbServicesMessage] = useState("");
   const [payMethod, setPayMethod] = useState("كاش");
   const [deliveryType, setDeliveryType] = useState<"فوري" | "توصيل" | "مؤجل">("فوري");
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
@@ -52,6 +65,42 @@ export const PosCashier: React.FC<PosCashierProps> = ({
   const [reopenDialogOpen, setReopenDialogOpen] = useState(false);
   const [reopenReason, setReopenReason] = useState("");
   const [isReopening, setIsReopening] = useState(false);
+
+  useEffect(() => {
+    if (deliveryType !== "توصيل") return;
+    if (!apiUrl) {
+      setDarbServicesMessage("أدخل رابط تطبيق الويب للخادم المركزي أولاً حتى تظهر باقات درب السبيل");
+      return;
+    }
+    let active = true;
+    setIsLoadingDarbServices(true);
+    cloudGetDarbServices(apiUrl)
+      .then((result) => {
+        if (!active) return;
+        const services = (result?.services || []).filter((service) => !service.isDisabled);
+        setDarbServices(services);
+        setDarbServicesMessage(result?.success ? "" : result?.message || "تعذر جلب باقات درب السبيل");
+        if (!selectedDarbServiceId) {
+          const preferred = services.find((service) => service.isPrimary) || services[0];
+          if (preferred) {
+            setSelectedDarbServiceId(preferred._id);
+            if (Number.isFinite(Number(preferred.amount))) setDeliveryFee(Number(preferred.amount));
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setDarbServicesMessage("تعذر الاتصال بخادم درب السبيل");
+      })
+      .finally(() => {
+        if (active) setIsLoadingDarbServices(false);
+      });
+    return () => { active = false; };
+  }, [apiUrl, deliveryType, selectedDarbServiceId]);
+
+  const selectedDarbService = useMemo(
+    () => darbServices.find((service) => service._id === selectedDarbServiceId) || null,
+    [darbServices, selectedDarbServiceId]
+  );
 
   const isEmployee = currentUser?.role === "employee";
   const isOwner = currentUser?.role === "admin";
@@ -157,6 +206,12 @@ export const PosCashier: React.FC<PosCashierProps> = ({
     setCustomerPhone("");
     setCustomerBackupPhone("");
     setCustomerArea("");
+    setDeliveryCity("");
+    setDeliveryArea("");
+    setDeliveryAddress("");
+    setDeliveryNotes("");
+    setDeliveryPaymentBy("receiver");
+    setSelectedDarbServiceId("");
     setDeliveryType("فوري");
     setDeliveryFee(0);
     setDiscountAmount(0);
@@ -184,6 +239,17 @@ export const PosCashier: React.FC<PosCashierProps> = ({
       soundFx.playWarning();
       showToast("السلة فارغة! أضف منتجاً أولاً للمتابعة", "error");
       return;
+    }
+
+    if (deliveryType === "توصيل") {
+      if (!customerName.trim() || !customerPhone.trim() || !deliveryCity.trim() || !deliveryArea.trim() || !deliveryAddress.trim()) {
+        showToast("أكمل اسم المستلم والهاتف والمدينة والمنطقة والعنوان قبل تأكيد الفاتورة", "error");
+        return;
+      }
+      if (!selectedDarbServiceId) {
+        showToast("اختر باقة توصيل من درب السبيل قبل تأكيد الفاتورة", "error");
+        return;
+      }
     }
 
     isSubmittingRef.current = true;
@@ -246,10 +312,23 @@ export const PosCashier: React.FC<PosCashierProps> = ({
         discount: Number(discountAmount || 0),
         deliveryType: deliveryType,
         status: initialStatus,
-        cName: enableCustomerData && customerName.trim() ? customerName.trim() : defaultCustomerName,
-        cPhone: enableCustomerData && customerPhone.trim() ? customerPhone.trim() : "غير محدد",
-        cBackup: enableCustomerData ? customerBackupPhone.trim() : "",
-        cArea: enableCustomerData && customerArea.trim() ? customerArea.trim() : defaultArea,
+        cName: (deliveryType === "توصيل" || enableCustomerData) && customerName.trim() ? customerName.trim() : defaultCustomerName,
+        cPhone: (deliveryType === "توصيل" || enableCustomerData) && customerPhone.trim() ? customerPhone.trim() : "غير محدد",
+        cBackup: (deliveryType === "توصيل" || enableCustomerData) ? customerBackupPhone.trim() : "",
+        cArea: deliveryType === "توصيل"
+          ? [deliveryCity, deliveryArea, deliveryAddress].filter(Boolean).join("، ")
+          : enableCustomerData && customerArea.trim() ? customerArea.trim() : defaultArea,
+        deliveryDetails: deliveryType === "توصيل" && selectedDarbService ? {
+          recipientName: customerName.trim(),
+          phone: customerPhone.trim(),
+          city: deliveryCity.trim(),
+          area: deliveryArea.trim(),
+          address: deliveryAddress.trim(),
+          serviceId: selectedDarbService._id,
+          serviceTitle: selectedDarbService.title,
+          paymentBy: deliveryPaymentBy,
+          notes: deliveryNotes.trim(),
+        } : undefined,
         cartItems: [...cart],
         cashierName: effectiveCashierName,
       };
@@ -589,44 +668,57 @@ export const PosCashier: React.FC<PosCashierProps> = ({
             </div>
 
             {/* Conditionally rendered Customer Input Fields */}
-            <AnimatePresence>
-              {enableCustomerData && (
+            {(enableCustomerData || deliveryType === "توصيل") && (
                 <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="space-y-2 overflow-hidden"
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="space-y-2 pb-0.5"
                 >
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       type="text"
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder="اسم الزبون..."
-                      className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]"
+                      placeholder={deliveryType === "توصيل" ? "اسم المستلم..." : "اسم الزبون..."}
+                      className="w-full min-h-9 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]"
                     />
                     <input
                       type="text"
                       value={customerPhone}
                       onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="رقم الهاتف..."
-                      className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e] font-mono text-right"
+                      placeholder={deliveryType === "توصيل" ? "هاتف المستلم..." : "رقم الهاتف..."}
+                      className="w-full min-h-9 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e] font-mono text-right"
                     />
                   </div>
 
-                  <div>
-                    <input
-                      type="text"
-                      value={customerArea}
-                      onChange={(e) => setCustomerArea(e.target.value)}
-                      placeholder="المنطقة أو العنوان..."
-                      className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]"
-                    />
-                  </div>
+                  {deliveryType === "توصيل" ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input type="text" value={deliveryCity} onChange={(e) => setDeliveryCity(e.target.value)} placeholder="المدينة..." className="w-full min-h-9 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]" />
+                        <input type="text" value={deliveryArea} onChange={(e) => setDeliveryArea(e.target.value)} placeholder="المنطقة..." className="w-full min-h-9 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]" />
+                      </div>
+                      <input type="text" value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} placeholder="العنوان بالتفصيل..." className="w-full min-h-9 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]" />
+                      <div className="grid grid-cols-2 gap-2">
+                        <select value={selectedDarbServiceId} onChange={(e) => { const id = e.target.value; setSelectedDarbServiceId(id); const service = darbServices.find((item) => item._id === id); if (service && Number.isFinite(Number(service.amount))) setDeliveryFee(Number(service.amount)); }} className="w-full min-h-9 px-2 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]">
+                          <option value="">{isLoadingDarbServices ? "جاري جلب باقات درب السبيل..." : "اختر باقة الخدمة..."}</option>
+                          {darbServices.map((service) => <option key={service._id} value={service._id}>{service.title}{service.amount !== undefined ? ` — ${Number(service.amount).toFixed(2)} د.ل` : ""}</option>)}
+                        </select>
+                        <select value={deliveryPaymentBy} onChange={(e) => setDeliveryPaymentBy(e.target.value as DarbPaymentBy)} className="w-full min-h-9 px-2 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]">
+                          <option value="receiver">المستلم يدفع التوصيل</option>
+                          <option value="sender">المرسل يدفع التوصيل</option>
+                          <option value="sales">المبيعات تدفع التوصيل</option>
+                        </select>
+                      </div>
+                      <textarea value={deliveryNotes} onChange={(e) => setDeliveryNotes(e.target.value)} rows={2} placeholder="ملاحظات لشركة التوصيل..." className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e] resize-y" />
+                      {darbServicesMessage && <p className="text-[10px] text-amber-600 dark:text-amber-400">{darbServicesMessage}</p>}
+                    </>
+                  ) : (
+                    <input type="text" value={customerArea} onChange={(e) => setCustomerArea(e.target.value)} placeholder="المنطقة أو العنوان..." className="w-full min-h-9 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]" />
+                  )}
                 </motion.div>
-              )}
-            </AnimatePresence>
+            )}
 
             <div>
               <label className="block text-[10px] text-slate-500 dark:text-slate-400 font-bold mb-1">طريقة الدفع</label>
@@ -635,11 +727,11 @@ export const PosCashier: React.FC<PosCashierProps> = ({
                 onChange={(e) => setPayMethod(e.target.value)}
                 className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl outline-none focus:border-[#c5834e]"
               >
-                <option value="كاش">كاش</option>
-                <option value="خدمات سداد">خدمات سداد</option>
-                <option value="خدمات تداول">خدمات تداول</option>
-                <option value="بطاقة مصرفية">بطاقة مصرفية</option>
-                <option value="حوالة مصرفية">حوالة مصرفية</option>
+                {PAYMENT_METHODS.map((method) => (
+                  <option key={method.value} value={method.value}>
+                    {method.label}
+                  </option>
+                ))}
               </select>
             </div>
 

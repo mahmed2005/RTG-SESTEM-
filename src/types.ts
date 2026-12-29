@@ -15,6 +15,47 @@ export interface CartItem {
   qty: number;
 }
 
+export type DarbPaymentBy = "receiver" | "sender" | "sales";
+
+export interface DarbServicePackage {
+  _id: string;
+  title: string;
+  amount?: number;
+  currency?: string;
+  attributes?: string[] | string;
+  isPrimary?: boolean;
+  isDisabled?: boolean;
+}
+
+export interface DeliveryDetails {
+  recipientName: string;
+  phone: string;
+  city: string;
+  area: string;
+  address: string;
+  serviceId: string;
+  serviceTitle: string;
+  paymentBy: DarbPaymentBy;
+  notes?: string;
+}
+
+export interface DarbShipmentInput extends DeliveryDetails {
+  invoiceId?: string;
+  products: Array<{ title: string; quantity: number; amount: number }>;
+}
+
+export interface DarbDeliveryRecord extends DeliveryDetails {
+  id: string;
+  invoiceId?: string;
+  reference: string;
+  shipmentId: string;
+  status: string;
+  location?: string;
+  destinationColor?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Order {
   id: string;
   date: string;
@@ -32,6 +73,7 @@ export interface Order {
   deliveryType?: "فوري" | "توصيل" | "مؤجل";
   returnNote?: string;
   cartItems?: CartItem[];
+  deliveryDetails?: DeliveryDetails;
   cashierName?: string;
   transactionId?: string;
   closedDayOverrideReason?: string;
@@ -165,6 +207,8 @@ export interface UserSession {
   username: string;
   permissions: StorePermission[];
   loginAt?: string;
+  sessionToken?: string;
+  sessionExpiresAt?: string;
 }
 
 export interface Debt {
@@ -191,6 +235,7 @@ export interface ToastMessage {
 export type ActiveTab =
   | "pos"
   | "orders"
+  | "delivery"
   | "inventory"
   | "dashboard"
   | "daily_reports"
@@ -205,6 +250,7 @@ export interface StoreSubscriber {
   storeName: string;
   phone: string;
   cloudUrl: string;
+  sheetId?: string;
   startDate: string;
   endDate: string;
   plan: "تجريبي" | "شهري" | "سنوي" | "دائم VIP" | string;

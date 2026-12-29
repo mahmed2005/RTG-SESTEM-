@@ -1,5 +1,5 @@
 import React from "react";
-import officialLogoImg from "../assets/images/rtg_official_logo_1788378769153.jpg";
+import officialLogoImg from "../assets/images/rtg-system-official.png";
 import { motion } from "motion/react";
 
 interface RtgLogoProps {
@@ -53,8 +53,8 @@ export const RtgLogo: React.FC<RtgLogoProps> = ({
           src={officialLogoImg}
           onError={(e) => {
             const target = e.currentTarget;
-            if (!target.src.endsWith("logo.jpg")) {
-              target.src = "./logo.jpg";
+            if (!target.src.endsWith("logo.png")) {
+              target.src = "/logo.png";
             }
           }}
           alt="RTG-SYSTEM"

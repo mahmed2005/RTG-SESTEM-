@@ -48,10 +48,12 @@ import {
   cloudCloseDay,
   cloudReopenDay,
   cloudSaveSubscriber,
+  cloudAdminLoginAsStore,
   cloudDeleteSubscriber,
   normalizeScriptUrl,
   cloudGetSubscribers,
   cloudGetMasterConfig,
+  cloudCreateDarbShipment,
   VerifiedCloudResult,
 } from "./services/cloudService";
 import {
@@ -76,6 +78,7 @@ import { LandingScreen } from "./components/LandingScreen";
 import { LoginModal } from "./components/LoginModal";
 import { RegisterModal } from "./components/RegisterModal";
 import { PosCashier } from "./components/PosCashier";
+import { DeliveryPage } from "./components/DeliveryPage";
 import { OrdersList } from "./components/OrdersList";
 import { InventoryManager } from "./components/InventoryManager";
 import { DashboardReports } from "./components/DashboardReports";
@@ -153,20 +156,27 @@ export default function App() {
             setSystemCodeState(config.settings.systemCode);
             setSystemCode(config.settings.systemCode);
           }
-          if (config?.settings?.adminPassword) {
-            setAdminPassword(config.settings.adminPassword);
-            saveAdminPassword(config.settings.adminPassword);
-          }
         })
         .catch(() => {});
     }
   }, [masterScriptUrl]);
 
-  const handleAddSubscriber = (sub: StoreSubscriber) => {
-    setSubscribers((prev) => [sub, ...prev]);
-    if (masterScriptUrl) {
-      cloudSaveSubscriber(masterScriptUrl, sub).catch(() => {});
-    }
+  const handleAddSubscriber = async (
+    sub: StoreSubscriber
+  ): Promise<{ success: boolean; message?: string; sheetId?: string }> => {
+    const url = masterScriptUrl.trim();
+    if (!url) return { success: false, message: "احفظ رابط الخادم المركزي أولاً حتى ينشئ ملف المتجر تلقائياً" };
+    const result = await cloudSaveSubscriber(url, sub);
+    if (!result.success) return result;
+
+    const savedStore: StoreSubscriber = {
+      ...sub,
+      password: "",
+      cloudUrl: "",
+      sheetId: result.store?.sheetId || sub.sheetId,
+    };
+    setSubscribers((prev) => [savedStore, ...prev]);
+    return { success: true, message: result.message, sheetId: savedStore.sheetId };
   };
 
   const handleUpdateSubscriber = (id: string, updated: StoreSubscriber) => {
@@ -210,8 +220,17 @@ export default function App() {
 
   // Login as store from Admin Panel
   const handleLoginAsStore = async (sub: StoreSubscriber) => {
-    const rawUrl = sub.cloudUrl || masterScriptUrl;
+    const rawUrl = masterScriptUrl;
     const finalUrl = rawUrl ? normalizeScriptUrl(rawUrl).url : "";
+    if (!finalUrl) {
+      showToast("احفظ رابط الخادم المركزي أولاً لتسجيل دخول الدعم", "error");
+      return;
+    }
+    const supportSession = await cloudAdminLoginAsStore(finalUrl, sub.storeCode);
+    if (!supportSession.success || !supportSession.sessionToken) {
+      showToast(supportSession.message || "تعذر فتح جلسة دعم لهذا المتجر", "error");
+      return;
+    }
     localStorage.setItem(STORAGE_KEYS.LICENSE_KEY, sub.storeCode);
     localStorage.setItem(STORAGE_KEYS.SCRIPT_URL, finalUrl);
     localStorage.setItem(STORAGE_KEYS.SHOP_NAME, sub.storeName);
@@ -222,7 +241,10 @@ export default function App() {
       username: sub.username,
       permissions: ["pos", "orders", "inventory", "dashboard", "debts"],
       loginAt: new Date().toISOString(),
+      sessionToken: supportSession.sessionToken,
+      sessionExpiresAt: supportSession.sessionExpiresAt,
     };
+    localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(adminSession));
     setCurrentUser(adminSession);
     setActiveTab("pos");
 
@@ -270,7 +292,7 @@ export default function App() {
 
   // Shop & API credentials
   const [apiUrl, setApiUrl] = useState<string>("");
-  const [shopName, setShopName] = useState<string>("RTG-SESTEM");
+  const [shopName, setShopName] = useState<string>("RTG-SYSTEM");
   const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
@@ -299,7 +321,7 @@ export default function App() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return parsed.map((user) => ({ ...user, password: "" }));
       } catch {
         // fallback
       }
@@ -442,7 +464,10 @@ export default function App() {
   }, [dailyClosings]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    localStorage.setItem(
+      STORAGE_KEYS.USERS,
+      JSON.stringify(users.map((user) => ({ ...user, password: "" })))
+    );
   }, [users]);
 
   useEffect(() => {
@@ -486,11 +511,13 @@ export default function App() {
     if (theme === "light") {
       root.classList.remove("dark");
       root.classList.add("light");
+      document.body.classList.remove("dark");
       document.body.classList.add("light-mode");
     } else {
       root.classList.remove("light");
       root.classList.add("dark");
       document.body.classList.remove("light-mode");
+      document.body.classList.add("dark");
     }
     localStorage.setItem(STORAGE_KEYS.THEME, theme);
   }, [theme]);
@@ -530,7 +557,7 @@ export default function App() {
   // Demo Mode entry
   const handleEnterDemo = () => {
     setIsDemoMode(true);
-    setShopName("متجر تجريبي — RTG-SESTEM");
+    setShopName("متجر تجريبي — RTG-SYSTEM");
     setProducts(INITIAL_PRODUCTS);
     setOrders(INITIAL_ORDERS);
     setDebts(INITIAL_DEBTS);
@@ -1317,6 +1344,18 @@ export default function App() {
 
     if (result.synced) {
       showToast(`✓ تم تأكيد وحفظ الفاتورة #${newOrder.id} بنجاح`, "success");
+      if (newOrder.deliveryType === "توصيل" && newOrder.deliveryDetails && apiUrl && !isDemoMode) {
+        const deliveryResult = await cloudCreateDarbShipment(apiUrl, {
+          ...newOrder.deliveryDetails,
+          invoiceId: newOrder.id,
+          products: (newOrder.cartItems || []).map((item) => ({ title: item.name, quantity: item.qty, amount: item.price })),
+        });
+        if (deliveryResult?.success && deliveryResult.shipment) {
+          showToast(`✓ تم إرسال الفاتورة لدرب السبيل: ${deliveryResult.shipment.reference}`, "success");
+        } else {
+          showToast(`الفاتورة حُفظت؛ تعذر إرسالها لدرب السبيل: ${deliveryResult?.message || "تحقق من إعداد الربط"}`, "error", 6500);
+        }
+      }
     }
   };
 
@@ -1746,7 +1785,7 @@ export default function App() {
       if (!res.ok) {
         const msg =
           res.message ||
-          "فشل حفظ الإغلاق اليومي في Google Sheets. تأكد من تحديث كود محرك المتجر (Store Engine V3.6) وعمل New Deployment.";
+          "فشل حفظ الإغلاق اليومي في Google Sheets. تأكد من نشر Master Server V5.0 والتحقق من جلسة المتجر.";
         setCloudHealth((prev) => ({
           ...prev,
           status: res.offline ? "offline" : "online",
@@ -1804,7 +1843,7 @@ export default function App() {
         setDailyClosings(freshClosings);
         showToast(`✓ تم تحديث التقارير اليومية من Google Sheets (${freshClosings.length} تقرير)`, "success");
       } else {
-        showToast("تعذر جلب التقارير اليومية من السحابة، يرجى التحقق من نشر Store Engine V3.6", "error");
+        showToast("تعذر جلب التقارير اليومية من السحابة، يرجى التحقق من نشر Master Server V5.0", "error");
       }
     } catch {
       showToast("حدث خطأ أثناء تحديث التقارير اليومية", "error");
@@ -1928,6 +1967,8 @@ export default function App() {
           onOpenRegister={() => setIsRegisterOpen(true)}
           onOpenAdmin={() => setIsAdminLoginOpen(true)}
           subscriptionPlans={subscriptionPlans}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
       )}
 
@@ -2006,7 +2047,7 @@ export default function App() {
                 >
                   <div className="flex items-center gap-3">
                     <i className="fa-solid fa-cash-register text-sm w-4 text-center"></i>
-                    <span>كشير البيع المباشر</span>
+                    <span>كاشير البيع المباشر</span>
                   </div>
                   <span className="text-[10px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-slate-500 dark:text-slate-400">POS</span>
                 </motion.button>
@@ -2032,6 +2073,21 @@ export default function App() {
                   <span className="text-[10px] bg-[#c5834e]/20 text-[#c5834e] px-2 py-0.5 rounded-full font-mono font-bold">
                     {orders.length}
                   </span>
+                </motion.button>
+              )}
+
+              {canAccessOrders && (
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  onClick={() => { soundFx.playClick(); setActiveTab("delivery"); }}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-all text-right cursor-pointer ${
+                    activeTab === "delivery"
+                      ? "bg-[#c5834e]/15 text-[#c5834e] border-r-4 border-[#c5834e] shadow-sm font-extrabold"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-200"
+                  }`}
+                >
+                  <div className="flex items-center gap-3"><i className="fa-solid fa-truck-fast text-sm w-4 text-center"></i><span>التوصيل / شركة التوصيل</span></div>
+                  <span className="text-[10px] bg-[#c5834e]/20 text-[#c5834e] px-2 py-0.5 rounded-full font-mono font-bold">درب</span>
                 </motion.button>
               )}
 
@@ -2379,6 +2435,20 @@ export default function App() {
                   </motion.button>
                 )}
 
+                {canAccessOrders && (
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => { soundFx.playClick(); setActiveTab("delivery"); }}
+                    className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+                      activeTab === "delivery"
+                        ? "bg-gradient-to-r from-[#c5834e] to-[#a6632f] text-white shadow-md shadow-[#c5834e]/25 scale-[1.02]"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    <i className="fa-solid fa-truck-fast text-xs"></i><span>التوصيل</span>
+                  </motion.button>
+                )}
+
                 {canAccessInventory && (
                   <motion.button
                     whileTap={{ scale: 0.95 }}
@@ -2519,6 +2589,7 @@ export default function App() {
                 >
                   {activeTab === "pos" && canAccessPos && (
                     <PosCashier
+                      apiUrl={apiUrl}
                       products={products}
                       onOrderCreated={handleOrderCreated}
                       showToast={showToast}
@@ -2563,6 +2634,15 @@ export default function App() {
                     />
                   )}
 
+                  {activeTab === "delivery" && canAccessOrders && (
+                    <DeliveryPage
+                      apiUrl={apiUrl}
+                      orders={orders}
+                      onRefreshOrders={() => handleSyncData()}
+                      showToast={showToast}
+                    />
+                  )}
+
                   {activeTab === "inventory" && canAccessInventory && (
                     <InventoryManager
                       products={products}
@@ -2584,7 +2664,7 @@ export default function App() {
                       expenses={expenses}
                       dailyClosings={dailyClosings}
                       currentUser={currentUser}
-                      shopName={shopName || "RTG-GEARX"}
+                      shopName={shopName || "RTG-SYSTEM"}
                       onRefreshOrders={() => handleSyncData()}
                       onAddExpense={handleAddExpense}
                       onUpdateExpense={handleUpdateExpense}
@@ -2612,7 +2692,7 @@ export default function App() {
                       onRecordPayment={handleRecordDebtPayment}
                       onCloseDebt={handleCloseDebt}
                       showToast={showToast}
-                      shopName={shopName || "RTG-SESTEM"}
+                      shopName={shopName || "RTG-SYSTEM"}
                     />
                   )}
 
@@ -2665,9 +2745,8 @@ export default function App() {
           setIsAdminLoginOpen(false);
           setScreen("admin");
         }}
-        adminPassword={adminPassword}
         masterScriptUrl={masterScriptUrl}
-        onUpdateAdminPassword={handleChangeAdminPassword}
+        onUpdateMasterScriptUrl={handleSaveMasterScriptUrl}
         showToast={showToast}
       />
 

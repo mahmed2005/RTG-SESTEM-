@@ -21,6 +21,12 @@ body {
   transition: background-color 0.25s ease, color 0.25s ease;
 }
 
+/* Keep Arabic currency labels readable when they share a monospaced number style. */
+.font-mono {
+  font-family: ui-monospace, "SFMono-Regular", "Cascadia Code", "Tajawal", "Noto Sans Arabic", Arial, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ===================================================================
    DARK MODE ARCHITECTURE (100% Consistent Dark Graphite Theme)
    =================================================================== */
@@ -150,6 +156,68 @@ body.light-mode .bg-\[\#0b0e17\] {
   background-color: #ffffff !important;
 }
 
+html.light [class*="bg-[#090d16]"],
+body.light-mode [class*="bg-[#090d16]"],
+html.light [class*="bg-[#0d1015]"],
+body.light-mode [class*="bg-[#0d1015]"],
+html.light [class*="bg-[#0e1422]"],
+body.light-mode [class*="bg-[#0e1422]"],
+html.light [class*="bg-[#0f1217]"],
+body.light-mode [class*="bg-[#0f1217]"],
+html.light [class*="bg-[#0f1318]"],
+body.light-mode [class*="bg-[#0f1318]"],
+html.light [class*="bg-[#121829]"],
+body.light-mode [class*="bg-[#121829]"],
+html.light [class*="bg-[#14181f]"],
+body.light-mode [class*="bg-[#14181f]"],
+html.light [class*="bg-[#15181e]"],
+body.light-mode [class*="bg-[#15181e]"],
+html.light [class*="bg-[#16191f]"],
+body.light-mode [class*="bg-[#16191f]"],
+html.light [class*="bg-[#161b23]"],
+body.light-mode [class*="bg-[#161b23]"],
+html.light [class*="bg-[#161f30]"],
+body.light-mode [class*="bg-[#161f30]"],
+html.light [class*="bg-[#181d26]"],
+body.light-mode [class*="bg-[#181d26]"],
+html.light [class*="bg-[#1a1d24]"],
+body.light-mode [class*="bg-[#1a1d24]"],
+html.light [class*="bg-[#1a1f28]"],
+body.light-mode [class*="bg-[#1a1f28]"],
+html.light [class*="bg-[#1c222c]"],
+body.light-mode [class*="bg-[#1c222c]"],
+html.light [class*="bg-[#1e242c]"],
+body.light-mode [class*="bg-[#1e242c]"],
+html.light [class*="bg-[#1f242e]"],
+body.light-mode [class*="bg-[#1f242e]"],
+html.light [class*="bg-[#20252e]"],
+body.light-mode [class*="bg-[#20252e]"],
+html.light [class*="bg-[#222731]"],
+body.light-mode [class*="bg-[#222731]"],
+html.light [class*="bg-[#252a35]"],
+body.light-mode [class*="bg-[#252a35]"],
+html.light [class*="bg-[#252c36]"],
+body.light-mode [class*="bg-[#252c36]"],
+html.light [class*="bg-[#262b35]"],
+body.light-mode [class*="bg-[#262b35]"],
+html.light [class*="bg-[#28303e]"],
+body.light-mode [class*="bg-[#28303e]"],
+html.light [class*="bg-[#29303e]"],
+body.light-mode [class*="bg-[#29303e]"],
+html.light [class*="bg-[#2b323f]"],
+body.light-mode [class*="bg-[#2b323f]"] {
+  background-color: #ffffff !important;
+}
+
+html.light [class~="bg-slate-800"],
+body.light-mode [class~="bg-slate-800"],
+html.light [class~="bg-slate-800/60"],
+body.light-mode [class~="bg-slate-800/60"],
+html.light [class~="bg-slate-800/80"],
+body.light-mode [class~="bg-slate-800/80"] {
+  background-color: #f1f5f9 !important;
+}
+
 /* Text in Light Mode - except on buttons, badges, and colored pills */
 html.light h1:not([class*="btn"]):not([class*="bg-"]),
 html.light h2:not([class*="btn"]):not([class*="bg-"]),
@@ -161,10 +229,7 @@ body.light-mode p.text-white {
   color: #0f172a;
 }
 
-/* Ensure buttons and colored badges ALWAYS keep white text in both light and dark mode */
-.text-white,
-button.text-white,
-a.text-white,
+/* Keep white text on colored actions while letting light mode correct dark surfaces. */
 .btn-brand-bronze,
 .btn-brand-silver,
 [class*="bg-red-"] .text-white,
@@ -176,6 +241,60 @@ a.text-white,
 .bg-\[\#c5834e\],
 .bg-\[\#c57b42\],
 .badge-white {
+  color: #ffffff !important;
+}
+
+html.light .landing-screen h1:not([class*="btn"]):not([class*="bg-"]),
+html.light .landing-screen h2:not([class*="btn"]):not([class*="bg-"]),
+html.light .landing-screen h3:not([class*="btn"]):not([class*="bg-"]),
+html.light .landing-screen h4:not([class*="btn"]):not([class*="bg-"]),
+html.light .landing-screen p.text-white,
+html.light .landing-screen span.text-white:not([class*="bg-"]):not([class*="btn"]),
+html.light .landing-screen strong.text-white,
+body.light-mode .landing-screen h1:not([class*="btn"]):not([class*="bg-"]),
+body.light-mode .landing-screen h2:not([class*="btn"]):not([class*="bg-"]),
+body.light-mode .landing-screen h3:not([class*="btn"]):not([class*="bg-"]),
+body.light-mode .landing-screen h4:not([class*="btn"]):not([class*="bg-"]),
+body.light-mode .landing-screen p.text-white,
+body.light-mode .landing-screen span.text-white:not([class*="bg-"]):not([class*="btn"]),
+body.light-mode .landing-screen strong.text-white {
+  color: #0f172a !important;
+}
+
+html.light .landing-screen .landing-plan-launch,
+body.light-mode .landing-screen .landing-plan-launch {
+  background: linear-gradient(135deg, #ffffff, #f1f5f9) !important;
+  border-color: rgba(197, 131, 78, 0.55) !important;
+}
+
+html.light .landing-screen .landing-plan-card-popular,
+body.light-mode .landing-screen .landing-plan-card-popular {
+  background: #fffaf5 !important;
+}
+
+html.light .text-white,
+body.light-mode .text-white {
+  color: #0f172a !important;
+}
+
+html.light .btn-brand-bronze.text-white,
+body.light-mode .btn-brand-bronze.text-white,
+html.light .social-btn.text-white,
+body.light-mode .social-btn.text-white,
+html.light .badge-white.text-white,
+body.light-mode .badge-white.text-white,
+html.light [class*="bg-red-"].text-white,
+body.light-mode [class*="bg-red-"].text-white,
+html.light [class*="bg-emerald-"].text-white,
+body.light-mode [class*="bg-emerald-"].text-white,
+html.light [class*="bg-amber-"].text-white,
+body.light-mode [class*="bg-amber-"].text-white,
+html.light [class*="bg-gradient-to-r"].text-white,
+body.light-mode [class*="bg-gradient-to-r"].text-white,
+html.light [class*="bg-gradient-to-br"].text-white,
+body.light-mode [class*="bg-gradient-to-br"].text-white,
+html.light [class*="bg-[#c"].text-white,
+body.light-mode [class*="bg-[#c"].text-white {
   color: #ffffff !important;
 }
 

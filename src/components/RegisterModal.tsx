@@ -64,7 +64,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
     }
 
     const message =
-      "📋 *طلب تسجيل متجر جديد في RTG-SESTEM*\n" +
+      "📋 *طلب تسجيل متجر جديد في RTG-SYSTEM*\n" +
       "━━━━━━━━━━━━━━━━━━━━\n" +
       "🏪 اسم المتجر: " +
       shopName.trim() +
@@ -89,7 +89,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
       "⏰ تاريخ الطلب: " +
       new Date().toLocaleString("ar-LY") +
       "\n" +
-      "🔗 المصدر: منظومة RTG-SESTEM";
+      "🔗 المصدر: منظومة RTG-SYSTEM";
 
     const whatsappUrl = `https://wa.me/218934590635?text=${encodeURIComponent(message)}`;
     window.open(whatsappUrl, "_blank");
@@ -174,7 +174,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
 
           <div>
             <label className="block text-[10px] text-slate-400 font-bold mb-1">
-              اختر الباقة ({activePlans.length} باقة متاحة)
+              اختر الباقة ({activePlans.length} {activePlans.length === 1 ? "باقة متاحة" : activePlans.length === 2 ? "باقتان متاحتان" : "باقات متاحة"})
             </label>
             <select
               value={plan}
